@@ -1,5 +1,6 @@
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { isScalar, isSeq, parseDocument } from 'yaml';
 import { createMarker, decodeMarker, encodeMarker } from './marker.ts';
 import { isInsideProjectRoot } from './project-path.ts';
 import { mutateTextFile } from './source-file.ts';
@@ -38,8 +39,9 @@ export async function readFrontmatterFields(
   contextMarker: string,
   writableRoot = root,
 ): Promise<FrontmatterField[]> {
-  const { source } = await readContextSource(root, contextMarker, writableRoot);
-  return parseFrontmatter(source).map(({ name, type, value, original }) => ({ name, type, value, original }));
+  const { source, selection } = await readContextSource(root, contextMarker, writableRoot);
+  return selectFields(parseFrontmatter(source), selection)
+    .map(({ name, type, value, original }) => ({ name, type, value, original }));
 }
 
 export async function resolveRenderedFrontmatterMarker(
@@ -83,9 +85,9 @@ export async function updateFrontmatterFields(
   changes: Record<string, FrontmatterChange>,
   writableRoot = root,
 ): Promise<void> {
-  const file = await resolveContextFile(root, contextMarker, writableRoot);
+  const { file, selection } = await resolveContextFile(root, contextMarker, writableRoot);
   await mutateTextFile(file, (source) => {
-    const fields = parseFrontmatter(source);
+    const fields = selectFields(parseFrontmatter(source), selection);
     const fieldsByName = new Map(fields.map((field) => [field.name, field]));
     for (const [name, change] of Object.entries(changes)) {
       const field = fieldsByName.get(name);
@@ -114,15 +116,32 @@ async function readContextSource(
   root: string,
   token: string,
   writableRoot: string,
-): Promise<{ file: string; source: string }> {
-  const file = await resolveContextFile(root, token, writableRoot);
-  return { file, source: await readFile(file, 'utf8') };
+): Promise<{ file: string; source: string; selection?: Set<string> }> {
+  const target = await resolveContextFile(root, token, writableRoot);
+  return { ...target, source: await readFile(target.file, 'utf8') };
 }
 
-async function resolveContextFile(root: string, token: string, writableRoot: string): Promise<string> {
-  const marker = decodeMarker(token);
+function frontmatterTarget(token: string): { source: string; selection?: Set<string> } {
+  if (!token.startsWith('frontmatter:')) return { source: decodeMarker(token).file };
+  const params = new URLSearchParams(token.slice('frontmatter:'.length));
+  const fields = params.getAll('field');
+  if (fields.length === 0 || fields.some((name) => !/^[A-Za-z_][\w-]*$/.test(name))) {
+    throw new FrontmatterEditError('This element does not name valid frontmatter fields.', 400);
+  }
+  const source = params.get('source');
+  const marker = params.get('marker');
+  if (!source && !marker) throw new FrontmatterEditError('This element has no Markdown source file.', 400);
+  return { source: source || decodeMarker(marker!).file, selection: new Set(fields) };
+}
+
+function selectFields(fields: ParsedField[], names: Set<string> | undefined): ParsedField[] {
+  return names ? fields.filter((field) => names.has(field.name)) : fields;
+}
+
+async function resolveContextFile(root: string, token: string, writableRoot: string): Promise<{ file: string; selection?: Set<string> }> {
+  const { source, selection } = frontmatterTarget(token);
   const [rootPath, writableRootPath] = await Promise.all([realpath(root), realpath(writableRoot)]);
-  const candidate = path.resolve(rootPath, marker.file);
+  const candidate = path.resolve(rootPath, source);
   if (!isInsideProjectRoot(rootPath, candidate)) {
     throw new FrontmatterEditError('The requested file is outside the Astro project root.', 403);
   }
@@ -139,7 +158,7 @@ async function resolveContextFile(root: string, token: string, writableRoot: str
   if (!['.md', '.mdx'].includes(path.extname(file).toLowerCase())) {
     throw new FrontmatterEditError('This source file has no editable frontmatter.', 400);
   }
-  return file;
+  return { file, selection };
 }
 
 function parseFrontmatter(source: string): ParsedField[] {
@@ -181,20 +200,15 @@ function parseValue(original: string): Pick<FrontmatterField, 'type' | 'value'> 
   if (/^\d{4}-\d{2}-\d{2}$/.test(original)) return { type: 'date', value: original };
   if (/^-?\d+(?:\.\d+)?$/.test(original)) return { type: 'number', value: original };
   if (original.startsWith('[') && original.endsWith(']')) {
-    try {
-      const value = JSON.parse(original) as unknown;
-      if (Array.isArray(value) && value.every((item) => (
-        typeof item === 'string'
-        && item.length > 0
-        && item.trim() === item
-        && !item.includes(',')
-      ))) {
-        return { type: 'list', value: value.join(', ') };
-      }
-    } catch {
-      return undefined;
+    const document = parseDocument(original);
+    if (document.errors.length || document.warnings.length || !isSeq(document.contents)) return undefined;
+    const items: string[] = [];
+    for (const item of document.contents.items) {
+      if (!isScalar(item) || typeof item.value !== 'string' || !item.value
+        || item.value.trim() !== item.value || item.value.includes(',')) return undefined;
+      items.push(item.value);
     }
-    return undefined;
+    return { type: 'list', value: items.join(', ') };
   }
   if (original.startsWith('"') && original.endsWith('"')) {
     try {

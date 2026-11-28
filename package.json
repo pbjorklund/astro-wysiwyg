@@ -1,6 +1,6 @@
 {
   "name": "astro-wysiwyg",
-  "version": "0.2.7",
+  "version": "0.3.0",
   "description": "Edit rendered Astro and Markdown text in place and save it to source files during development.",
   "homepage": "https://github.com/pbjorklund/astro-wysiwyg#readme",
   "repository": {
@@ -35,7 +35,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "dev": "npm run build && cd demo && ../node_modules/.bin/astro dev",
+    "dev": "npm run build && cd demo && ../node_modules/.bin/astro dev --ignore-lock",
     "demo:build": "cd demo && ../node_modules/.bin/astro build",
     "test": "npm run test:unit",
     "test:unit": "node --test --experimental-strip-types tests/*.test.ts",
@@ -58,27 +58,33 @@
   ],
   "license": "MIT",
   "engines": {
-    "node": ">=18.17.1"
+    "node": ">=22.23.4"
   },
   "peerDependencies": {
     "astro": ">=5.0.0 <8.0.0"
   },
   "dependencies": {
-    "@astrojs/compiler": "^2.13.1",
-    "@astrojs/markdown-remark": "^7.2.2",
-    "sanitize-html": "2.17.5",
-    "turndown": "^7.2.2"
+    "@astrojs/compiler": "^4.0.0",
+    "@astrojs/markdown-remark": "^7.3.10",
+    "jsonc-parser": "^3.3.1",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-mdx-jsx": "^3.2.2",
+    "micromark-extension-mdx-jsx": "^3.0.2",
+    "parse5": "^8.1.1",
+    "sanitize-html": "2.18.2",
+    "turndown": "^7.2.5",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@astrojs/mdx": "^7.0.5",
-    "@playwright/test": "^1.60.0",
+    "@astrojs/mdx": "^8.1.6",
+    "@playwright/test": "^1.65.1",
     "@types/istanbul-lib-coverage": "^2.0.6",
-    "@types/node": "^24.10.0",
-    "@types/sanitize-html": "^2.16.1",
+    "@types/node": "^24.19.4",
+    "@types/sanitize-html": "^2.16.2",
     "@types/turndown": "^5.0.5",
-    "astro": "^7.2.2",
+    "astro": "^7.4.13",
     "c8": "^12.0.0",
-    "happy-dom": "^20.11.0",
+    "happy-dom": "^20.14.6",
     "istanbul-lib-coverage": "^3.2.2",
     "istanbul-lib-report": "^3.0.1",
     "istanbul-reports": "^3.2.0",

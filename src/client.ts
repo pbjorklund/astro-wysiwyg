@@ -97,8 +97,17 @@ const ASTRO_SOURCE_SELECTOR = [
   'iframe[data-astro-source-file][data-astro-source-loc]',
   'span[data-astro-source-file][data-astro-source-loc]',
 ].join(',');
-const EDITABLE_SELECTOR = `[${MARKER_ATTRIBUTE}],${SOURCE_SELECTOR}`;
-const PREPARE_SELECTOR = `${EDITABLE_SELECTOR},${ASTRO_SOURCE_SELECTOR}`;
+const BINDING_ATTRIBUTE = 'data-astro-wysiwyg-binding';
+const FRONTMATTER_BINDING = 'data-astro-wysiwyg-frontmatter';
+const RAW_VIDEO_SELECTOR = 'video[data-astro-wysiwyg-raw-html]';
+const RAW_VIDEO_TRIGGER = '[data-astro-wysiwyg-raw-video-edit]';
+const BINDING_SELECTOR = `:is([${BINDING_ATTRIBUTE}],[${FRONTMATTER_BINDING}])`;
+const IGNORE_SELECTOR = '[data-astro-wysiwyg-ignore]';
+const INLINE_COMPONENT = '[data-astro-wysiwyg-inline-component]';
+const NOT_IGNORED = `:not(${IGNORE_SELECTOR},${IGNORE_SELECTOR} *)`;
+const OUTSIDE_BOUND_CONTENT = `:not(${BINDING_SELECTOR} *)`;
+const EDITABLE_SELECTOR = `:is(${BINDING_SELECTOR},[${MARKER_ATTRIBUTE}],:is(${SOURCE_SELECTOR})${OUTSIDE_BOUND_CONTENT})${NOT_IGNORED}`;
+const PREPARE_SELECTOR = `${EDITABLE_SELECTOR},:is(${ASTRO_SOURCE_SELECTOR})${OUTSIDE_BOUND_CONTENT}${NOT_IGNORED}`;
 const HOST_ID = 'astro-wysiwyg-toolbar';
 const EDIT_INSTRUCTIONS_ID = 'astro-wysiwyg-edit-instructions';
 const PERSIST_ATTRIBUTE = 'data-astro-transition-persist';
@@ -192,6 +201,7 @@ export function startEditor(options: EditorOptions): void {
     [data-astro-wysiwyg-iframe-shell] { display: inline-grid; max-width: 100%; position: relative; vertical-align: top; }
     [data-astro-wysiwyg-iframe-shell] > :is(iframe, button) { grid-area: 1 / 1; }
     [data-astro-wysiwyg-iframe-shell] > button { align-self: start; justify-self: start; margin: .5rem; min-height: 44px; padding: .5rem .75rem; position: relative; z-index: 1; }
+    [data-astro-wysiwyg-raw-video-edit] { display: block; margin: .5rem 0; min-height: 44px; padding: .5rem .75rem; }
     html[data-astro-wysiwyg-highlights] :is(${EDITABLE_SELECTOR}):hover { outline: 1px dashed Highlight; outline-offset: 3px; }
     html[data-astro-wysiwyg-highlights] :is(${EDITABLE_SELECTOR}):focus-visible,
     [${ACTIVE_ATTRIBUTE}] { outline: 2px solid Highlight !important; outline-offset: 3px; }
@@ -218,6 +228,11 @@ export function startEditor(options: EditorOptions): void {
   applyPreferences(preferences);
 
   prepareEditableBlocks(document);
+  new MutationObserver(records => {
+    if (preferences.enabled && records.some(record => [...record.addedNodes].some(node => (
+      node instanceof Element && (node.matches(PREPARE_SELECTOR) || node.querySelector(PREPARE_SELECTOR))
+    )))) prepareEditableBlocks(document);
+  }).observe(document, { childList: true, subtree: true });
   void restorePageState();
   document.addEventListener('astro:before-swap', onBeforeSwap);
   document.addEventListener('astro:page-load', onPageLoad);
@@ -331,6 +346,7 @@ export function startEditor(options: EditorOptions): void {
       for (const notice of document.querySelectorAll<HTMLElement>('[data-astro-wysiwyg-notice]')) {
         notice.remove();
       }
+      for (const trigger of document.querySelectorAll(RAW_VIDEO_TRIGGER)) trigger.remove();
       for (const shell of document.querySelectorAll<HTMLElement>('[data-astro-wysiwyg-iframe-shell]')) {
         const iframe = shell.querySelector<HTMLIFrameElement>(':scope > iframe');
         if (iframe) shell.replaceWith(iframe);
@@ -380,9 +396,19 @@ export function startEditor(options: EditorOptions): void {
         element.before(shell);
         shell.append(element, button);
       }
+      if (element.matches(RAW_VIDEO_SELECTOR) && !element.nextElementSibling?.matches(RAW_VIDEO_TRIGGER)) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.astroWysiwygRawVideoEdit = '';
+        button.textContent = 'Edit video fields';
+        const label = element.getAttribute('aria-label');
+        if (label) button.setAttribute('aria-label', `Edit video fields: ${label}`);
+        element.after(button);
+      }
     }
 
-    const managed = elements.filter((element) => (
+    const focusable = elements.filter(element => !element.matches(RAW_VIDEO_SELECTOR));
+    const managed = focusable.filter((element) => (
       element.hasAttribute('data-wysiwyg-added-tabindex') || !element.hasAttribute('tabindex')
     ));
     const roving = managed.find((element) => element === active)
@@ -392,7 +418,7 @@ export function startEditor(options: EditorOptions): void {
       element.tabIndex = element === roving ? 0 : -1;
       element.dataset.wysiwygAddedTabindex = '';
     }
-    for (const element of elements) addEditDescription(element);
+    for (const element of focusable) addEditDescription(element);
   }
 
   function setRovingTabStop(target: HTMLElement): void {
@@ -409,7 +435,7 @@ export function startEditor(options: EditorOptions): void {
   }
 
   function moveEditableFocus(current: HTMLElement, direction: -1 | 1): void {
-    const elements = [...document.querySelectorAll<HTMLElement>(EDITABLE_SELECTOR)];
+    const elements = [...document.querySelectorAll<HTMLElement>(EDITABLE_SELECTOR)].filter(element => !element.matches(RAW_VIDEO_SELECTOR));
     const index = elements.indexOf(current);
     const target = elements[(index + direction + elements.length) % elements.length];
     setRovingTabStop(target);
@@ -459,11 +485,19 @@ export function startEditor(options: EditorOptions): void {
   function onDocumentClick(event: MouseEvent): void {
     if (!preferences.enabled) return;
     const target = event.target;
-    if (!(target instanceof Element)) return;
+    if (!(target instanceof Element) || target.closest(IGNORE_SELECTOR)) return;
+    if (target.closest(RAW_VIDEO_SELECTOR)) return;
+    const videoTrigger = target.closest(RAW_VIDEO_TRIGGER);
+    if (videoTrigger?.previousElementSibling instanceof HTMLVideoElement) {
+      void activate(videoTrigger.previousElementSibling);
+      return;
+    }
+    const input = target.closest('input, select, textarea');
+    if (input && !input.matches(BINDING_SELECTOR)) return;
     const iframeTrigger = target.closest<HTMLElement>('[data-astro-wysiwyg-iframe-edit]');
     let block = iframeTrigger?.parentElement?.querySelector<HTMLElement>(':scope > iframe')
       ?? target.closest<HTMLElement>(EDITABLE_SELECTOR);
-    if (block?.localName === 'li') {
+    if (block?.localName === 'li' && !block.matches(BINDING_SELECTOR)) {
       const list = block.parentElement?.closest<HTMLElement>('ul, ol');
       /* istanbul ignore else -- Source-marked list items inherit a source-marked parent list. */
       if (list?.matches(EDITABLE_SELECTOR)) block = list;
@@ -473,16 +507,44 @@ export function startEditor(options: EditorOptions): void {
     if (block?.localName === 'code' && block.parentElement?.localName === 'pre'
       && block.parentElement.matches(EDITABLE_SELECTOR)) block = block.parentElement;
     if (!block) return;
+    const component = target.closest(INLINE_COMPONENT);
+    if (component && !component.contains(block)) return;
+    const link = target.closest<HTMLAnchorElement>('a[href]');
+    // Preserve navigation in generated prose; a focused link still opens its fields on Enter.
+    if (link?.hasAttribute('data-astro-wysiwyg-link-keeps-click')) return;
+    // An inline text link navigates until its surrounding block has an edit marker.
+    if (link && block.contains(link) && !block.hasAttribute(MARKER_ATTRIBUTE) && !target.closest('img')
+      && (link !== block || !block.matches(BINDING_SELECTOR))) return;
     setRovingTabStop(block);
-    const hasNativeAction = NATIVE_ACTION_TAGS.has(block.localName);
-    if (target.closest('a') || hasNativeAction) event.preventDefault();
+    // A lightbox or similar control can wrap a source-backed image after render.
+    const hasNativeAction = NATIVE_ACTION_TAGS.has(block.localName) || Boolean(block.closest('button'));
+    if (link || hasNativeAction) event.preventDefault();
     if (hasNativeAction) event.stopPropagation();
     suppressRestoredAutosave = false;
-    void activate(block);
+    void activate(block).then(editor => {
+      // Preventing navigation also prevents the initial click from placing the caret.
+      if (link && editor === active && editor?.isContentEditable && editor.contains(link)
+        && !link.contains(getSelection()?.anchorNode ?? null)) setCaretOffset(link, 0);
+    });
   }
 
   async function activate(block: HTMLElement): Promise<HTMLElement | undefined> {
     if (!preferences.enabled) return undefined;
+    const bindingId = block.getAttribute(BINDING_ATTRIBUTE);
+    if (bindingId) {
+      await openFrontmatterEditor(undefined, `content:${bindingId}`);
+      return undefined;
+    }
+    const fields = block.getAttribute(FRONTMATTER_BINDING);
+    if (fields) {
+      const scope = new URLSearchParams({
+        source: block.dataset.astroWysiwygFrontmatterFile ?? '',
+        marker: findFrontmatterContextMarker() ?? '',
+      });
+      for (const field of fields.split(',')) scope.append('field', field.trim());
+      await openFrontmatterEditor(undefined, `frontmatter:${scope}`);
+      return undefined;
+    }
     if (!block.hasAttribute(MARKER_ATTRIBUTE)) {
       const resolved = await resolveSourceMarker(block);
       if (resolved !== true) {
@@ -492,6 +554,18 @@ export function startEditor(options: EditorOptions): void {
     }
     const token = block.getAttribute(MARKER_ATTRIBUTE);
     const marker = decodeClientMarker(token);
+    if (token && block.hasAttribute('data-astro-wysiwyg-iframe-source')) {
+      await openFrontmatterEditor(undefined, `iframe-source:${token}`);
+      return undefined;
+    }
+    if (token && block.hasAttribute('data-astro-wysiwyg-reference-link')) {
+      await openFrontmatterEditor(undefined, `reference-link:${token}`);
+      return undefined;
+    }
+    if (token && block.hasAttribute('data-astro-wysiwyg-raw-html')) {
+      await openFrontmatterEditor(undefined, `raw-html:${token}`);
+      return undefined;
+    }
     if (token && marker?.format === 'frontmatter') {
       await openFrontmatterEditor(undefined, token, marker.field);
       return undefined;
@@ -507,6 +581,7 @@ export function startEditor(options: EditorOptions): void {
       const previous = active;
       if (hasUnsavedChanges(previous)) {
         const saved = await queueSave(previous);
+        if (!preferences.enabled) return undefined;
         if (!saved) {
           previous.focus({ preventScroll: true });
           return undefined;
@@ -646,8 +721,7 @@ export function startEditor(options: EditorOptions): void {
     /* istanbul ignore next -- The editable source selector requires both attributes. */
     if (!sourceFile || !sourceLocation) return 'This block has no source location.';
     try {
-      const contextMarker = document.querySelector<HTMLElement>(`[${MARKER_ATTRIBUTE}]`)
-        ?.getAttribute(MARKER_ATTRIBUTE) ?? undefined;
+      const contextMarker = findFrontmatterContextMarker();
       const response = await fetch(options.endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -704,6 +778,7 @@ export function startEditor(options: EditorOptions): void {
   function onKeyDown(event: KeyboardEvent): void {
     if (!preferences.enabled) return;
     const target = event.target;
+    if (target instanceof HTMLElement && target.matches(RAW_VIDEO_SELECTOR)) return;
     if (!active && event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')
       && target instanceof HTMLElement && target.matches(EDITABLE_SELECTOR)) {
       event.preventDefault();
@@ -716,6 +791,7 @@ export function startEditor(options: EditorOptions): void {
       return;
     }
     if (!active || !active.contains(target as Node)) return;
+    if (target instanceof Element && target.closest(INLINE_COMPONENT)) return;
 
     const modifier = event.ctrlKey || event.metaKey;
     if (isVideoBlock(active)) {
@@ -2639,6 +2715,14 @@ export function startEditor(options: EditorOptions): void {
     const fields = shadow.querySelector<HTMLElement>('.frontmatter-fields');
     /* istanbul ignore next -- These controls are static frontmatter-editor markup. */
     if (!editor || !fields) return;
+    const bound = marker?.startsWith('content:');
+    const iframeSource = marker?.startsWith('iframe-source:');
+    const rawHtml = marker?.startsWith('raw-html:');
+    const reference = marker?.startsWith('reference-link:');
+    const title = iframeSource ? 'Edit iframe source' : rawHtml ? 'Edit HTML fields' : reference ? 'Edit reference link' : bound ? 'Edit bound content' : 'Edit frontmatter';
+    editor.setAttribute('aria-label', title);
+    editor.querySelector('h2')!.textContent = title;
+    editor.querySelector('[data-action="save-frontmatter"]')!.textContent = bound || iframeSource || rawHtml || reference ? 'Save changes' : 'Save frontmatter';
     frontmatterContext = marker;
     frontmatterFields = [];
     /* istanbul ignore else -- Opening an already-open editor only refreshes its context. */
@@ -2685,10 +2769,15 @@ export function startEditor(options: EditorOptions): void {
       label.className = 'frontmatter-field';
       const name = document.createElement('span');
       name.textContent = field.name;
-      const input = document.createElement('input');
+      const multiline = field.type === 'string' && /[\r\n]/.test(String(field.value));
+      const input = multiline ? document.createElement('textarea') : document.createElement('input');
       input.dataset.frontmatterField = field.name;
       input.setAttribute('aria-label', field.name);
-      if (field.type === 'boolean') {
+      if (input instanceof HTMLTextAreaElement) {
+        input.rows = 4;
+        input.value = String(field.value);
+        field.value = input.value;
+      } else if (field.type === 'boolean') {
         input.type = 'checkbox';
         input.checked = field.value === true;
       } else {
@@ -2737,7 +2826,7 @@ export function startEditor(options: EditorOptions): void {
   }
 
   function rememberFrontmatterDraft(event: Event): void {
-    if (!(event.target instanceof HTMLInputElement)
+    if (!(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
       || !event.target.hasAttribute('data-frontmatter-field')
       || !frontmatterContext) return;
     const changes = collectFrontmatterChanges();
@@ -3260,7 +3349,7 @@ function readActiveSession(): ActiveSession | undefined {
 function decodeClientMarker(token: string | null): {
   file: string;
   start: number;
-  format: 'astro' | 'frontmatter' | 'markdown';
+  format: 'astro' | 'frontmatter' | 'markdown' | 'html';
   original?: string;
   field?: string;
 } | undefined {
@@ -3270,7 +3359,7 @@ function decodeClientMarker(token: string | null): {
     const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
     const value = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
     if (typeof value.file !== 'string' || typeof value.start !== 'number') return undefined;
-    if (value.format !== 'astro' && value.format !== 'frontmatter' && value.format !== 'markdown') return undefined;
+    if (value.format !== 'astro' && value.format !== 'frontmatter' && value.format !== 'markdown' && value.format !== 'html') return undefined;
     return {
       file: value.file,
       start: value.start,
@@ -3409,7 +3498,8 @@ export function toolbarMarkup(): string {
       .frontmatter-fields { display: grid; gap: 9px; }
       .frontmatter-field { display: grid; grid-template-columns: minmax(110px, .7fr) minmax(0, 1.3fr); align-items: center; gap: 10px; }
       .frontmatter-field > span { overflow-wrap: anywhere; color: #cbd5e1; }
-      .frontmatter-field input:not([type="checkbox"]) { min-width: 0; min-height: 44px; padding: 0 8px; color: #111827; background: #fff; border: 1px solid #94a3b8; border-radius: 5px; font: 14px/1.2 ui-sans-serif, system-ui, sans-serif; }
+      .frontmatter-field input:not([type="checkbox"]), .frontmatter-field textarea { min-width: 0; min-height: 44px; padding: 0 8px; color: #111827; background: #fff; border: 1px solid #94a3b8; border-radius: 5px; font: 14px/1.2 ui-sans-serif, system-ui, sans-serif; }
+      .frontmatter-field textarea { padding-block: 8px; resize: vertical; }
       .frontmatter-field input[type="checkbox"] { width: 24px; height: 24px; }
       .frontmatter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #475569; }
       .frontmatter-message { overflow-wrap: anywhere; color: #fecaca; font-size: 12px; }

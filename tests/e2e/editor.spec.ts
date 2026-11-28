@@ -1,4 +1,5 @@
 import { expect, test } from './coverage.ts';
+import { openPageEditor } from './page-editor.ts';
 import type { Page } from '@playwright/test';
 import { readFile, writeFile } from 'node:fs/promises';
 
@@ -286,9 +287,8 @@ test('restores unsaved frontmatter after navigation and reload until it is saved
 test('discards frontmatter drafts on cancel and tolerates unavailable session storage', async ({ page }) => {
   await page.goto('/article');
   const editor = page.locator('#astro-wysiwyg-toolbar');
-  await page.evaluate(() => {
-    document.dispatchEvent(new CustomEvent('astro-wysiwyg:open-frontmatter'));
-  });
+  await openPageEditor(page);
+  await page.getByRole('button', { name: 'Edit frontmatter' }).click();
   let dialog = editor.getByRole('dialog', { name: 'Edit frontmatter' });
   const title = dialog.getByRole('textbox', { name: 'title' });
   await title.fill('Discard this draft');
@@ -321,7 +321,7 @@ test('discards frontmatter drafts on cancel and tolerates unavailable session st
     await expect(editor.getByRole('dialog', { name: 'Edit frontmatter' })).not.toBeVisible();
   }
 
-  const contextMarker = await page.locator('[data-astro-wysiwyg]').first().getAttribute('data-astro-wysiwyg');
+  const contextMarker = await page.locator('main [data-astro-wysiwyg]').first().getAttribute('data-astro-wysiwyg');
   await page.evaluate(({ marker }) => {
     sessionStorage.setItem('astro-wysiwyg-frontmatter-draft', JSON.stringify({
       pathname: '/article',
@@ -2171,12 +2171,25 @@ test('handles duplicate setup, page events, open panels, block switches, and dis
   });
   await paragraphs.first().click();
   await paragraphs.first().pressSequentially(' changed');
-  await paragraphs.nth(1).evaluate((element) => element.click());
-  await page.evaluate(() => {
-    document.dispatchEvent(new CustomEvent('astro-wysiwyg:preferences', {
-      detail: { enabled: false, autosave: false, highlights: true },
-    }));
-  });
+  let releaseSave!: () => void;
+  const holdSave = new Promise<void>((resolve) => { releaseSave = resolve; });
+  await page.route('**/_astro-wysiwyg/save', async (route) => {
+    await holdSave;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    const saving = page.waitForRequest((request) => request.url().endsWith('/_astro-wysiwyg/save'));
+    await paragraphs.nth(1).evaluate((element) => element.click());
+    await saving;
+    await page.evaluate(() => {
+      document.dispatchEvent(new CustomEvent('astro-wysiwyg:preferences', {
+        detail: { enabled: false, autosave: false, highlights: true },
+      }));
+    });
+  } finally {
+    releaseSave();
+  }
+  await expect(paragraphs.first()).not.toHaveAttribute('contenteditable', 'true');
   await expect(paragraphs.nth(1)).not.toHaveAttribute('contenteditable', 'true');
   await paragraphs.nth(1).press('Control+b');
 });
@@ -2351,10 +2364,10 @@ test('edits interactive Astro text without triggering its native or application 
   await expect(page.locator('body')).toHaveAttribute('data-interactive-actions', '0');
   await label.press('Escape');
 
-  const summary = page.locator('main summary');
+  const summary = page.getByText('Editable summary', { exact: true });
   await summary.click();
   await expect(summary).toHaveAttribute('contenteditable', 'true');
-  await expect(page.locator('details')).not.toHaveAttribute('open', '');
+  await expect(summary.locator('..')).not.toHaveAttribute('open', '');
   await expect(page.locator('body')).toHaveAttribute('data-interactive-actions', '0');
 });
 
@@ -2490,11 +2503,23 @@ test('validates, applies, cancels, and removes links', async ({ page }) => {
   await editor.getByRole('button', { name: 'Cancel link' }).click();
 });
 
+test('finishes the active paragraph while its link editor is open', async ({ page }) => {
+  await page.goto('/link-errors');
+  const paragraph = page.locator('main > p');
+  const editor = page.locator('#astro-wysiwyg-toolbar');
+  await paragraph.click();
+  await paragraph.getByRole('link', { name: 'link' }).click();
+  await editor.getByRole('button', { name: 'Link' }).click();
+  await expect(editor.getByRole('dialog', { name: 'Edit link' })).toBeVisible();
+  await paragraph.press('Escape');
+  await expect(editor.getByRole('dialog', { name: 'Edit link' })).not.toBeVisible();
+  await expect(paragraph).not.toHaveAttribute('contenteditable', 'true');
+});
+
 test('reports frontmatter context, load, and save errors', async ({ page }) => {
   await page.goto('/');
-  await page.evaluate(() => {
-    document.dispatchEvent(new CustomEvent('astro-wysiwyg:open-frontmatter'));
-  });
+  await openPageEditor(page);
+  await page.getByRole('button', { name: 'Edit frontmatter' }).click();
   let dialog = page.locator('#astro-wysiwyg-toolbar').getByRole('dialog', { name: 'Edit frontmatter' });
   await expect(dialog.getByRole('alert')).toContainText('Open a Markdown or MDX page');
   await dialog.getByRole('button', { name: 'Cancel' }).click();
@@ -2510,9 +2535,8 @@ test('reports frontmatter context, load, and save errors', async ({ page }) => {
     if (body.frontmatter === 'read') return route.continue();
     await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Save failed.' }) });
   });
-  await page.evaluate(() => {
-    document.dispatchEvent(new CustomEvent('astro-wysiwyg:open-frontmatter'));
-  });
+  await openPageEditor(page);
+  await page.getByRole('button', { name: 'Edit frontmatter' }).click();
   dialog = page.locator('#astro-wysiwyg-toolbar').getByRole('dialog', { name: 'Edit frontmatter' });
   await expect(dialog.getByRole('alert')).toHaveText('Load failed.');
   await dialog.getByRole('button', { name: 'Cancel' }).click();

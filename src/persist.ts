@@ -1,13 +1,23 @@
-import { realpath } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import { parseFragment, serialize } from 'parse5';
+import { preserveMarkdownLinkDestinations } from './markdown-link-destination.ts';
+import { referenceFields } from './markdown-reference.ts';
+import { retainMarkdownInline } from './markdown-inline-retention.ts';
 import sanitizeHtml from 'sanitize-html';
 import TurndownService from 'turndown';
 import { EDITABLE_BLOCK_TAGS } from './editable-tags.ts';
-import { createMarker, decodeMarker, encodeMarker } from './marker.ts';
+import { createMarker, decodeMarker, encodeMarker, type SourceMarker } from './marker.ts';
 import { isInsideProjectRoot } from './project-path.ts';
 import { mutateTextFile, type BeforeTextFileWrite } from './source-file.ts';
 import { inspectSourceIframe, serializeIframe } from './iframe-markup.ts';
-import { validateIframeFields, type IframeFields } from './iframe-rules.ts';
+import { validateIframeFields, validateIframeTitle, validateIframeUrl, type IframeFields } from './iframe-rules.ts';
+import { findExternalIframeSources } from './iframe-source.ts';
+import { findAstroLiteralLink, findRawElements } from './raw-html.ts';
+import { validateContentReference } from './content-binding.ts';
+import type { FrontmatterChange, FrontmatterField } from './frontmatter.ts';
 import { replaceSourceVideoFigure, type VideoReplacementFields } from './video-markup.ts';
 import {
   ContentBlockError,
@@ -97,8 +107,8 @@ export interface SourceIframeEdit extends IframeFields {
   marker: string;
 }
 
-interface SourceTarget {
-  marker: ReturnType<typeof decodeMarker>;
+interface SourceTarget<Format extends SourceMarker['format'] = SourceMarker['format']> {
+  marker: SourceMarker & { format: Format };
   filePath: string;
 }
 
@@ -119,15 +129,23 @@ export async function applySourceEdit(
 ): Promise<SourceEditResult> {
   const { marker, filePath } = await resolveSourceTarget(root, edit.marker, writableRoot);
   const tag = normalizeTag(edit.tag ?? marker.tag);
-  const safeHtml = sanitizeEditedHtml(edit.html);
+  const images = sourceInlineImages(marker);
 
   return mutateTextFile(filePath, async (source) => {
     const start = locateOriginal(source, marker.original, marker.start, marker.end);
-    const replacement = marker.format === 'astro'
+    const opaque = marker.format === 'markdown'
+      ? retainMarkdownInline(source, start, start + marker.original.length, edit.html, () => new SourceEditError('Keep the original reference links, inline comments, and components when editing this block.'), marker.file.endsWith('.mdx'))
+      : undefined;
+    const { html: safeHtml, restoreImages } = preserveInlineImages(opaque?.html ?? edit.html, images, marker.format);
+    const serialized = restoreImages(marker.format === 'astro'
       ? serializeAstroElement(marker.original, escapeAstroTextExpressions(safeHtml), marker.tag, tag)
       : marker.format === 'frontmatter'
         ? serializeFrontmatter(edit.text ?? htmlToMarkdown(safeHtml), marker.original)
-        : serializeMarkdownEdit(marker.file, safeHtml, tag, marker.original);
+        : serializeMarkdownEdit(marker.file, safeHtml, tag, marker.original));
+    const rendered = opaque ? opaque.restore(serialized) : serialized;
+    const replacement = (marker.format === 'markdown'
+      ? preserveMarkdownLinkDestinations(marker.original, rendered)
+      : marker.format === 'astro' ? preserveAstroLinkDestinations(marker.original, rendered) : undefined) ?? rendered;
     const updated = source.slice(0, start) + replacement + source.slice(start + marker.original.length);
 
     return {
@@ -145,6 +163,155 @@ export async function applySourceEdit(
       },
     };
   }, onBeforeWrite);
+}
+
+async function resolveIframeSource(root: string, token: string, writableRoot: string) {
+  const target = await resolveSourceTarget(root, token, writableRoot);
+  const { marker } = target;
+  const [frame] = findExternalIframeSources(marker.original);
+  if (marker.format !== 'markdown' || marker.tag !== 'iframe' || !/\.mdx?$/i.test(marker.file)
+    || !frame || frame.start !== 0 || frame.end !== marker.original.length) {
+    throw new SourceEditError('The selected frame is not a static external Markdown iframe.', 400);
+  }
+  return { ...target, frame };
+}
+
+export async function readIframeSource(root: string, token: string, writableRoot = root): Promise<FrontmatterField[]> {
+  const { filePath, marker, frame } = await resolveIframeSource(root, token, writableRoot);
+  locateOriginal(await readFile(filePath, 'utf8'), marker.original, marker.start, marker.end);
+  return [
+    { name: 'Embed URL', type: 'string', value: frame.src.value, original: frame.src.raw },
+    { name: 'Accessible title', type: 'string', value: frame.title.value, original: frame.title.raw },
+  ];
+}
+
+export async function updateIframeSource(
+  root: string,
+  token: string,
+  changes: Record<string, FrontmatterChange>,
+  origins: readonly string[],
+  writableRoot = root,
+): Promise<void> {
+  const target = await resolveIframeSource(root, token, writableRoot);
+  const { frame } = target;
+  const external = origins.filter(origin => origin !== 'self');
+  // Legacy frames have no verified sandbox. Neither end of the edit may be a same-origin URL.
+  validateIframeUrl(frame.src.value, external);
+  const replacements = Object.entries(changes).map(([name, change]) => {
+    const attribute = name === 'Embed URL' ? frame.src : name === 'Accessible title' ? frame.title : undefined;
+    if (!attribute || typeof change.value !== 'string') throw new SourceEditError('Unknown iframe field.', 400);
+    if (attribute.raw !== change.original) throw new SourceEditError('The iframe source changed. Reopen the editor before saving.', 409);
+    const value = name === 'Embed URL' ? validateIframeUrl(change.value, external) : validateIframeTitle(change.value);
+    return { ...attribute, value };
+  });
+  await replaceHtmlFields(target, replacements);
+}
+
+async function resolveReferenceLink(root: string, token: string, writableRoot: string) {
+  const target = await resolveSourceTarget(root, token, writableRoot);
+  if (target.marker.format !== 'markdown' || target.marker.tag !== 'reference-link' || !/\.mdx?$/i.test(target.filePath)) {
+    throw new SourceEditError('This source is not an editable Markdown reference link.', 400);
+  }
+  return target;
+}
+
+function readReferenceFields(source: string, marker: SourceMarker) {
+  const start = locateOriginal(source, marker.original, marker.start, marker.end);
+  const fields = referenceFields(source, start, start + marker.original.length);
+  if (!fields) throw new SourceEditError('The Markdown reference no longer has a supported link definition.', 409);
+  return fields;
+}
+
+export async function readReferenceLink(root: string, token: string, writableRoot = root): Promise<FrontmatterField[]> {
+  const { filePath, marker } = await resolveReferenceLink(root, token, writableRoot);
+  const { label, destination } = readReferenceFields(await readFile(filePath, 'utf8'), marker);
+  return [
+    { name: 'Link text', type: 'string', value: label.value, original: label.original },
+    { name: 'Shared link destination', type: 'string', value: destination.value, original: destination.original },
+  ];
+}
+
+export async function updateReferenceLink(root: string, token: string, changes: Record<string, FrontmatterChange>, writableRoot = root): Promise<void> {
+  const { filePath, marker } = await resolveReferenceLink(root, token, writableRoot);
+  await mutateTextFile(filePath, source => {
+    const { label, destination } = readReferenceFields(source, marker);
+    const replacements = Object.entries(changes).map(([name, change]) => {
+      const field = name === 'Link text' ? label : name === 'Shared link destination' ? destination : undefined;
+      if (!field || typeof change.value !== 'string') throw new SourceEditError('Unknown reference link field.', 400);
+      if (field.original !== change.original) throw new SourceEditError('The reference link changed on disk. Reopen it before saving.', 409);
+      if (field === label) {
+        if (!change.value.trim() || /[\r\n\u0000]/.test(change.value)) throw new SourceEditError('Enter a non-empty link label on one line.', 400);
+        return { ...field, replacement: change.value.replace(/&/g, '&amp;').replace(/[\\[\]*_`<>{}~]/g, '\\$&') };
+      }
+      const url = validateContentReference(change.value, 'link').replace(/&/g, '&amp;').replace(/[<>]/g, char => encodeURIComponent(char));
+      return { ...field, replacement: field.original.startsWith('<') || /[()]/.test(url) ? `<${url}>` : url };
+    }).sort((a, b) => b.start - a.start);
+    for (const field of replacements) source = source.slice(0, field.start) + field.replacement + source.slice(field.end);
+    return { source, result: undefined };
+  });
+}
+
+async function resolveRawHtml(root: string, token: string, writableRoot: string, htmlSources?: ReadonlySet<string>) {
+  const target = await resolveSourceTarget(root, token, writableRoot, htmlSources);
+  const { marker } = target;
+  const document = marker.format === 'html';
+  const markdown = marker.format === 'markdown' && /\.mdx?$/i.test(marker.file);
+  const astro = marker.format === 'astro' && /\.astro$/i.test(marker.file);
+  const element = astro
+    ? findAstroLiteralLink(marker.original)
+    : (document || markdown) && findRawElements(marker.original, document).find(item => item.start === 0 && item.end === marker.original.length);
+  if (!element || element.tag !== marker.tag) {
+    throw new SourceEditError('The selected element is not supported static HTML.', 400);
+  }
+  return { ...target, fields: element.fields };
+}
+
+export async function readRawHtml(root: string, token: string, writableRoot = root, htmlSources?: ReadonlySet<string>): Promise<FrontmatterField[]> {
+  const { filePath, marker, fields } = await resolveRawHtml(root, token, writableRoot, htmlSources);
+  locateOriginal(await readFile(filePath, 'utf8'), marker.original, marker.start, marker.end);
+  return fields.map(({ name, value, original }) => ({ name, value, original, type: 'string' }));
+}
+
+export async function updateRawHtml(
+  root: string,
+  token: string,
+  changes: Record<string, FrontmatterChange>,
+  writableRoot = root,
+  htmlSources?: ReadonlySet<string>,
+): Promise<void> {
+  const target = await resolveRawHtml(root, token, writableRoot, htmlSources);
+  const { fields } = target;
+  const replacements = Object.entries(changes).map(([name, change]) => {
+    const field = fields.find(item => item.name === name);
+    if (!field || typeof change.value !== 'string') throw new SourceEditError('Unknown HTML field.', 400);
+    if (field.original !== change.original) throw new SourceEditError('The HTML source changed. Reopen the editor before saving.', 409);
+    const value = change.value;
+    if (/[\r\n\u0000]/.test(value) || (field.textNode && !value.trim())) {
+      throw new SourceEditError('Enter non-empty text on a single line for this HTML field.', 400);
+    }
+    if (field.kind !== 'text') validateContentReference(value, field.kind);
+    return { ...field, value };
+  });
+  await replaceHtmlFields(target, replacements);
+}
+
+async function replaceHtmlFields(
+  { filePath, marker }: SourceTarget,
+  fields: { start: number; end: number; value: string; textNode?: true }[],
+): Promise<void> {
+  const descending = [...fields].sort((a, b) => b.start - a.start);
+  await mutateTextFile(filePath, source => {
+    const start = locateOriginal(source, marker.original, marker.start, marker.end);
+    let updated = source;
+    for (const field of descending) {
+      const value = escapeHtmlAttribute(field.value)
+        .replaceAll("'", '&#39;').replaceAll('{', '&#123;').replaceAll('}', '&#125;');
+      // MDX also interprets Markdown syntax within JSX text children.
+      const literal = field.textNode ? value.replace(/[\\`*_~\[\]!]/g, char => `&#${char.charCodeAt(0)};`) : value;
+      updated = updated.slice(0, start + field.start) + literal + updated.slice(start + field.end);
+    }
+    return { source: updated, result: undefined };
+  });
 }
 
 export async function applySourceImageInsert(
@@ -524,13 +691,18 @@ export async function applySourceStructureEdit(
   }, onBeforeWrite);
 }
 
-async function resolveSourceTarget(root: string, token: string, writableRoot: string): Promise<SourceTarget> {
+function resolveSourceTarget(root: string, token: string, writableRoot: string): Promise<SourceTarget<Exclude<SourceMarker['format'], 'html'>>>;
+function resolveSourceTarget(root: string, token: string, writableRoot: string, htmlSources: ReadonlySet<string> | undefined): Promise<SourceTarget>;
+async function resolveSourceTarget(root: string, token: string, writableRoot: string, htmlSources?: ReadonlySet<string>): Promise<SourceTarget> {
   const marker = decodeMarker(token);
   const [rootPath, writableRootPath] = await Promise.all([realpath(root), realpath(writableRoot)]);
   const candidate = path.resolve(rootPath, marker.file);
   assertInsideRoot(rootPath, candidate);
   assertInsideWritableRoot(writableRootPath, candidate);
-  if (!EDITABLE_EXTENSIONS.has(path.extname(candidate).toLowerCase())) {
+  const extension = path.extname(candidate).toLowerCase();
+  if (marker.format === 'html') {
+    if (extension !== '.html' || !htmlSources?.has(marker.file)) throw new SourceEditError('This HTML source is not registered.', 403);
+  } else if (!EDITABLE_EXTENSIONS.has(extension)) {
     throw new SourceEditError('This source file type cannot be edited.', 400);
   }
 
@@ -542,6 +714,9 @@ async function resolveSourceTarget(root: string, token: string, writableRoot: st
   }
   assertInsideRoot(rootPath, filePath);
   assertInsideWritableRoot(writableRootPath, filePath);
+  if (marker.format === 'html' && path.relative(rootPath, filePath).split(path.sep).join('/') !== marker.file) {
+    throw new SourceEditError('This HTML source is not registered at its real path.', 403);
+  }
   return { marker, filePath };
 }
 
@@ -865,22 +1040,101 @@ function serializeFrontmatter(value: string, original: string): string {
   return /^[\p{L}\p{N}][^:#\[\]{},&*!|>'"%@`]*$/u.test(text) ? text : JSON.stringify(text);
 }
 
-function sanitizeEditedHtml(html: string): string {
+function sourceInlineImages(marker: SourceMarker): string[] {
+  if (marker.format === 'astro') return findAstroImageTags(marker.original).map(image => image.value);
+  if (marker.format !== 'markdown' || !marker.original.includes('![')) return [];
+  const images: string[] = [];
+  function visit(node: import('mdast').Nodes): void {
+    if (node.type === 'image') {
+      /* c8 ignore next -- Images returned by the Markdown parser always have source offsets. */
+      const { start, end } = node.position!;
+      images.push(marker.original.slice(start.offset, end.offset));
+    } else if ('children' in node) {
+      for (const child of node.children) visit(child);
+    }
+  }
+  visit(fromMarkdown(marker.original));
+  return images;
+}
+
+function preserveInlineImages(html: string, images: readonly string[], format: SourceMarker['format']) {
+  if (!images.length) return { html: sanitizeEditedHtml(html), restoreImages: (value: string) => value };
+  const prefix = `ASTROWYSIWYGIMAGE${randomUUID().replaceAll('-', '')}IDX`;
+  const token = (index: number) => `${prefix}${index}END`;
+  let count = 0;
+  const sanitized = sanitizeEditedHtml(html, {
+    img: () => ({ tagName: 'span', attribs: {}, text: token(count++) }),
+  });
+  const mismatch = () => new SourceEditError('Use the image editor to change images without losing their source markup.');
+  if (count !== images.length) throw mismatch();
+  return {
+    html: sanitized,
+    restoreImages: (value: string) => images.reduce((updated, original, index) => {
+      const marker = format === 'astro' ? `<span>${token(index)}</span>` : token(index);
+      if (!updated.includes(marker)) throw mismatch();
+      return updated.replace(marker, () => original);
+    }, value),
+  };
+}
+
+function sanitizeEditedHtml(html: string, transformTags?: sanitizeHtml.IOptions['transformTags']): string {
   return sanitizeHtml(html, {
     allowedAttributes: SAFE_INLINE_ATTRIBUTES,
     allowedSchemes: ['http', 'https', 'mailto', 'tel'],
     allowedTags: SAFE_INLINE_TAGS,
+    transformTags: {
+      ...transformTags,
+      '*': (tagName, attribs) => ({
+        tagName,
+        attribs: Object.fromEntries(Object.entries(attribs).filter(([name]) => !/^data-astro-cid-[\da-z]+$/.test(name))),
+      }),
+    },
   });
 }
 
-function htmlToMarkdown(html: string): string {
-  return new TurndownService({
+/** Keep the source's quoting, spacing and attributes when only link destinations changed. */
+function preserveAstroLinkDestinations(original: string, rendered: string): string | undefined {
+  const destinations = (html: string) => findRawElements(html).flatMap(element => element.fields.filter(field => field.kind === 'link'));
+  const before = destinations(original);
+  if (!before.length) return undefined;
+  const after = destinations(rendered);
+  if (after.length !== before.length) return undefined;
+  let updated = original;
+  for (let index = before.length - 1; index >= 0; index -= 1) {
+    const { start, end, value } = before[index]!;
+    const { value: destination } = after[index]!;
+    if (value === destination) continue;
+    const escaped = escapeHtmlAttribute(destination).replaceAll("'", '&#39;').replaceAll('{', '&#123;').replaceAll('}', '&#125;');
+    updated = updated.slice(0, start) + escaped + updated.slice(end);
+  }
+  return updated !== original && serialize(parseFragment(updated)) === serialize(parseFragment(rendered)) ? updated : undefined;
+}
+
+function htmlToMarkdown(html: string, original?: string): string {
+  const converter = new TurndownService({
     bulletListMarker: '-',
     codeBlockStyle: 'fenced',
     emDelimiter: '_',
     headingStyle: 'atx',
     strongDelimiter: '**',
-  }).turndown(html);
+  });
+  if (original !== undefined) {
+    converter.addRule('markdownFootnoteReference', {
+      filter: (node) => node.nodeName === 'SUP' && node.hasAttribute('data-astro-wysiwyg-footnote'),
+      replacement: (_content, node) => {
+        const reference = (node as HTMLElement).getAttribute('data-astro-wysiwyg-footnote');
+        if (!reference || !/^\[\^[^\[\]\s]+\]$/u.test(reference) || !original.includes(reference)) {
+          throw new SourceEditError('This footnote reference does not match the original Markdown.');
+        }
+        return reference;
+      },
+    });
+    converter.addRule('generatedFootnoteBacklink', {
+      filter: (node) => node.nodeName === 'A' && node.hasAttribute('data-footnote-backref'),
+      replacement: () => '',
+    });
+  }
+  return converter.turndown(html);
 }
 
 function serializeMarkdownEdit(file: string, html: string, tag: string, original: string): string {
@@ -889,15 +1143,14 @@ function serializeMarkdownEdit(file: string, html: string, tag: string, original
 }
 
 function serializeMarkdown(html: string, tag: string, original: string): string {
-  const content = htmlToMarkdown(html).trim();
   if (tag === 'ul' || tag === 'ol') {
-    return htmlToMarkdown(`<${tag}>${html}</${tag}>`)
+    return htmlToMarkdown(`<${tag}>${html}</${tag}>`, original)
       .trim()
       .replace(/^(\s*(?:-|\d+\.))\s{2,}/gm, '$1 ');
   }
-  if (tag === 'blockquote') return htmlToMarkdown(`<blockquote>${html}</blockquote>`).trim();
-  if (tag === 'pre') return htmlToMarkdown(`<pre>${html}</pre>`).trim();
+  if (tag === 'blockquote' || tag === 'pre') return htmlToMarkdown(`<${tag}>${html}</${tag}>`, original).trim();
   if (tag === 'hr') return '---';
+  const content = htmlToMarkdown(html, original).trim();
   const heading = /^h([1-6])$/.exec(tag);
   if (heading) return `${'#'.repeat(Number(heading[1]))} ${content}`;
   if (tag === 'li') {

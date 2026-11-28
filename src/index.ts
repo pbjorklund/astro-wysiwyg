@@ -32,6 +32,12 @@ import {
   applySourceStructureEdit,
   applySourceVideoInsert,
   applySourceVideoReplacement,
+  readIframeSource,
+  updateIframeSource,
+  readRawHtml,
+  updateRawHtml,
+  readReferenceLink,
+  updateReferenceLink,
   SourceEditError,
   type SourceEdit,
   type SourceContentBlockEdit,
@@ -41,7 +47,12 @@ import {
   type SourceVideoReplacement,
 } from './persist.ts';
 import { decodeMarker } from './marker.ts';
+import { readContentBinding, selectContentBinding, updateContentBinding, type ContentBinding } from './content-binding.ts';
+export type { ContentBinding } from './content-binding.ts';
 import { IframeRuleError, normalizeIframeOrigins, validateIframeFields } from './iframe-rules.ts';
+import { IFRAME_SOURCE_CONTEXT } from './iframe-source.ts';
+import { RAW_HTML_CONTEXT } from './raw-html.ts';
+export { annotateHtmlSource } from './raw-html.ts';
 import { rehypeEditableBlocks, remarkEditableMedia } from './rehype.ts';
 import type { BeforeTextFileWrite } from './source-file.ts';
 import {
@@ -65,9 +76,12 @@ export interface WysiwygOptions {
   videoDirectory?: string;
   iframeOrigins?: string[];
   saveDelay?: number;
+  contentBindings?: Readonly<Record<string, ContentBinding>>;
+  htmlSources?: readonly string[];
 }
 
 const DEFAULT_ENDPOINT = '/_astro-wysiwyg/save';
+const REFERENCE_CONTEXT = 'reference-link:';
 const CONTENT_CHANGE_SETTLE_MS = 50;
 const CONTENT_RELOAD_SUPPRESSION_MS = 1_000;
 
@@ -77,6 +91,7 @@ export default function wysiwyg(options: WysiwygOptions = {}): AstroIntegration 
   const videoDirectory = normalizeVideoAssetDirectory(options.videoDirectory ?? 'assets');
   const iframeOrigins = normalizeIframeOrigins(options.iframeOrigins);
   const saveDelay = options.saveDelay ?? 500;
+  const htmlSources = new Set(options.htmlSources ?? []);
   const editorWrites = createEditorWriteHotUpdateFilter();
   let projectRoot = '';
   let publicRoot = '';
@@ -103,8 +118,7 @@ export default function wysiwyg(options: WysiwygOptions = {}): AstroIntegration 
             },
           vite: {
             plugins: [
-              /* c8 ignore next -- Astro 5 and 6 compatibility runs cover the native-annotation branch. */
-              ...(astroMajorVersion() >= 7 ? [createAstroSourceAnnotationPlugin(projectRoot)] : []),
+              createAstroSourceAnnotationPlugin(projectRoot, astroMajorVersion() >= 7),
               editorWrites.plugin,
             ],
           },
@@ -131,6 +145,8 @@ export default function wysiwyg(options: WysiwygOptions = {}): AstroIntegration 
           imageDirectory,
           videoDirectory,
           iframeOrigins,
+          options.contentBindings ?? {},
+          htmlSources,
           editorWrites.onBeforeWrite,
         );
       },
@@ -147,6 +163,8 @@ function registerSaveEndpoint(
   imageDirectory: string,
   videoDirectory: string,
   iframeOrigins: readonly string[],
+  contentBindings: Readonly<Record<string, ContentBinding>>,
+  htmlSources: ReadonlySet<string>,
   onBeforeWrite: BeforeTextFileWrite,
 ): void {
   server.middlewares.use(async (request, response, next) => {
@@ -266,11 +284,29 @@ function registerSaveEndpoint(
         return sendJson(response, 201, { created: true, ...created });
       }
       if (isFrontmatterReadRequest(body)) {
-        const fields = await readFrontmatterFields(root, body.contextMarker, sourceRoot);
+        const fields = body.contextMarker.startsWith('content:')
+          ? await readContentBinding(root, sourceRoot, selectContentBinding(contentBindings, body.contextMarker))
+          : body.contextMarker.startsWith(IFRAME_SOURCE_CONTEXT)
+            ? await readIframeSource(root, body.contextMarker.slice(IFRAME_SOURCE_CONTEXT.length), sourceRoot)
+            : body.contextMarker.startsWith(RAW_HTML_CONTEXT)
+              ? await readRawHtml(root, body.contextMarker.slice(RAW_HTML_CONTEXT.length), sourceRoot, htmlSources)
+              : body.contextMarker.startsWith(REFERENCE_CONTEXT)
+                ? await readReferenceLink(root, body.contextMarker.slice(REFERENCE_CONTEXT.length), sourceRoot)
+                : await readFrontmatterFields(root, body.contextMarker, sourceRoot);
         return sendJson(response, 200, { fields });
       }
       if (isFrontmatterUpdateRequest(body)) {
-        await updateFrontmatterFields(root, body.contextMarker, body.changes, sourceRoot);
+        if (body.contextMarker.startsWith('content:')) {
+          await updateContentBinding(root, sourceRoot, selectContentBinding(contentBindings, body.contextMarker), body.changes, iframeOrigins);
+        } else if (body.contextMarker.startsWith(IFRAME_SOURCE_CONTEXT)) {
+          await updateIframeSource(root, body.contextMarker.slice(IFRAME_SOURCE_CONTEXT.length), body.changes, iframeOrigins, sourceRoot);
+        } else if (body.contextMarker.startsWith(RAW_HTML_CONTEXT)) {
+          await updateRawHtml(root, body.contextMarker.slice(RAW_HTML_CONTEXT.length), body.changes, sourceRoot, htmlSources);
+        } else if (body.contextMarker.startsWith(REFERENCE_CONTEXT)) {
+          await updateReferenceLink(root, body.contextMarker.slice(REFERENCE_CONTEXT.length), body.changes, sourceRoot);
+        } else {
+          await updateFrontmatterFields(root, body.contextMarker, body.changes, sourceRoot);
+        }
         return sendJson(response, 200, { saved: true });
       }
       if (isResolveRequest(body)) {
@@ -400,7 +436,7 @@ function astroMajorVersion(): number {
   return Number.parseInt(packageJson.version.split('.', 1)[0], 10);
 }
 
-function createAstroSourceAnnotationPlugin(root: string): Plugin {
+function createAstroSourceAnnotationPlugin(root: string, addSourceLocations: boolean): Plugin {
   return {
     name: 'astro-wysiwyg:source-annotations',
     enforce: 'pre',
@@ -409,7 +445,7 @@ function createAstroSourceAnnotationPlugin(root: string): Plugin {
       async handler(source, id) {
         const file = id.split('?', 1)[0];
         if (path.extname(file).toLowerCase() !== '.astro' || id.includes('?astro&type=')) return;
-        const code = await annotateAstroSourceLocations(source, id, root);
+        const code = await annotateAstroSourceLocations(source, id, root, addSourceLocations);
         return code ? { code, map: null } : undefined;
       },
     },

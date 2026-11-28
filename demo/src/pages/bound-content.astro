@@ -1,0 +1,33 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import content from '../data/bound-content.json';
+const section = content.sections[0];
+const bind = (id: string) => import.meta.env.DEV ? id : undefined;
+---
+<BaseLayout title="Bound content">
+  <h1 data-astro-wysiwyg-binding={bind('example-title')}>{section.title}</h1>
+  <blockquote data-astro-wysiwyg-binding={bind('example-quote')}>{content.quote}</blockquote>
+  <p data-astro-wysiwyg-binding={bind('example-quote')}>{content.attribution}</p>
+  <ul>
+    <li data-astro-wysiwyg-binding={bind('example-link')}>
+      <a data-astro-wysiwyg-binding={bind('example-link')} href={section.destination}>{section.label}</a>
+    </li>
+  </ul>
+  <img data-astro-wysiwyg-binding={bind('example-image')} src={section.image} alt={section.alt} />
+  <div>
+    <label data-astro-wysiwyg-binding={bind('example-title')}><input type="checkbox" /> <span>{section.title}</span></label>
+    <input aria-label="Bound placeholder" placeholder={section.title} data-astro-wysiwyg-binding={bind('example-title')} />
+  </div>
+  <button type="button" id="show-bound-section" data-astro-wysiwyg-ignore={import.meta.env.DEV ? '' : undefined}>Show details</button>
+  <div id="bound-details"></div>
+  <template id="bound-details-template">
+    <section><h2 data-astro-wysiwyg-binding={bind('example-title')}>{section.title}</h2></section>
+  </template>
+</BaseLayout>
+<script>
+  const button = document.querySelector<HTMLButtonElement>('#show-bound-section')!;
+  const template = document.querySelector<HTMLTemplateElement>('#bound-details-template')!;
+  button.addEventListener('click', () => {
+    document.querySelector('#bound-details')!.replaceChildren(template.content.cloneNode(true));
+  });
+</script>

@@ -32,8 +32,17 @@ test('prepares a clean writable demo copy without changing the canonical site', 
     await mkdir(site.coverageRoot, { recursive: true });
     await writeFile(path.join(site.runtimeRoot, 'stale.txt'), 'stale');
     await writeFile(path.join(site.coverageRoot, 'stale.json'), '{}');
+    const generatedDirectories = ['.astro', 'dist', 'node_modules'];
+    for (const directory of generatedDirectories) {
+      const generated = path.join(site.canonicalRoot, directory);
+      await mkdir(generated);
+      await writeFile(path.join(generated, 'stale.json'), '{}');
+    }
 
     await prepareE2eSite(site);
+    for (const directory of generatedDirectories) {
+      await assert.rejects(readFile(path.join(site.runtimeRoot, directory, 'stale.json')), { code: 'ENOENT' });
+    }
     assert.equal(
       await readFile(path.join(site.runtimeRoot, 'src', 'pages', 'index.astro'), 'utf8'),
       '<p>Canonical page</p>\n',

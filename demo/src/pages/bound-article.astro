@@ -1,0 +1,19 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { Content, frontmatter as article } from '../data/bound-article.md';
+const dev = import.meta.env.DEV;
+---
+<BaseLayout title={article.title}>
+  <nav aria-label="Breadcrumb">
+    <ol><li data-astro-wysiwyg-frontmatter={dev ? 'title' : undefined}>{article.title}</li></ol>
+  </nav>
+  <h1>{article.title}</h1>
+  <img
+    src={article.image}
+    alt={article.imageAlt}
+    data-astro-wysiwyg-frontmatter={dev ? 'image, imageAlt' : undefined}
+    data-astro-wysiwyg-frontmatter-file={dev ? 'src/data/bound-article.md' : undefined}
+  />
+  <Content />
+  <a href="/bound-article-summary">Article summary</a>
+</BaseLayout>

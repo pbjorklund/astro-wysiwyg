@@ -1,4 +1,5 @@
 import { expect, test } from './coverage.ts';
+import { openPageEditor } from './page-editor.ts';
 import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 
@@ -131,7 +132,9 @@ test('handles collection field types, direct routes, empty discovery, cancellati
     await page.evaluate(() => document.dispatchEvent(new CustomEvent('astro-wysiwyg:create-collection-entry')));
     return editor.getByRole('dialog', { name: 'Create collection entry' });
   };
-  let dialog = await open();
+  await openPageEditor(page);
+  await page.getByRole('button', { name: 'Create entry' }).click();
+  let dialog = editor.getByRole('dialog', { name: 'Create collection entry' });
   const collection = dialog.getByRole('combobox', { name: 'Collection' });
   await expect(collection).toHaveValue('rich');
   await expect(dialog.locator('[data-unsupported-collections]')).toBeHidden();

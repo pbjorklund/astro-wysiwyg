@@ -1,0 +1,12 @@
+---
+import Layout from '../layouts/Layout.astro';
+const source = 'Generated copy stays intact.';
+---
+
+<Layout title="Standalone Astro link">
+  <section>
+    <a class="example-link" href='/article' rel="noopener">Read <strong>the original guide</strong><span aria-hidden="true"> →</span></a>
+  </section>
+  <p>Inline links such as <a href="/article">this example</a> remain part of their paragraph.</p>
+  <p>{source} See <a href='/docs' lang="en">the mixed-block link</a>.</p>
+</Layout>

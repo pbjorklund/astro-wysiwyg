@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from './coverage.ts';
+import { openPageEditor } from './page-editor.ts';
 
 const astroFile = '.tmp/e2e-site/src/pages/index.astro';
 const canonicalAstroFile = 'demo/src/pages/index.astro';
@@ -44,6 +45,43 @@ test('edits, selects, formats, links, and saves rich text', async ({ page }) => 
   await expect.poll(async () => readFile(canonicalAstroFile, 'utf8')).not.toContain('Cross browser edit');
 });
 
+test('follows links inside read-only Astro text with editing enabled', async ({ page }) => {
+  await page.goto('/');
+  const link = page.getByRole('link', { name: 'Open the links example' });
+  await expect(page.locator('html')).toHaveAttribute('data-astro-wysiwyg-enabled', '');
+  await link.click();
+  await expect(page).toHaveURL(/\/links\/?$/);
+});
+
+test('leaves opt-out navigation controls working while editing is enabled', async ({ page }) => {
+  await page.goto('/interactive');
+  await expect(page.locator('html')).toHaveAttribute('data-astro-wysiwyg-enabled', '');
+  const control = page.getByText('Open navigation disclosure', { exact: true });
+  const disclosure = page.getByText('This control keeps its normal behavior while editing is enabled.', { exact: true });
+  await control.click();
+  await expect(disclosure).toBeVisible();
+  await control.press('Enter');
+  await expect(disclosure).not.toBeVisible();
+  await expect(control).not.toHaveAttribute('contenteditable', 'true');
+  await expect(control).not.toHaveAttribute('data-wysiwyg-added-tabindex', '');
+});
+
+test('operates a form input without editing its bound label', async ({ page }) => {
+  await page.goto('/bound-content');
+  await expect(page.locator('html')).toHaveAttribute('data-astro-wysiwyg-enabled', '');
+  const checkbox = page.getByRole('checkbox');
+  const dialog = page.getByRole('dialog', { name: 'Edit bound content' });
+  await checkbox.click();
+  await expect(checkbox).toBeChecked();
+  await expect(dialog).not.toBeVisible();
+
+  await checkbox.locator('..').getByText('Generated page title', { exact: true }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue('Generated page title');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('textbox', { name: 'Bound placeholder' }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue('Generated page title');
+});
+
 test('uses one roving stop for editable block focus', async ({ page }) => {
   await page.goto('/focus-order');
   const paragraphs = page.locator('main > p');
@@ -57,12 +95,67 @@ test('uses one roving stop for editable block focus', async ({ page }) => {
 
 test('opens, edits, and saves the frontmatter dialog', async ({ page }) => {
   await page.goto('/article');
-  await page.evaluate(() => {
-    document.dispatchEvent(new CustomEvent('astro-wysiwyg:open-frontmatter'));
-  });
+  await openPageEditor(page);
+  await page.getByRole('button', { name: 'Edit frontmatter' }).click();
   const dialog = page.locator('#astro-wysiwyg-toolbar').getByRole('dialog', { name: 'Edit frontmatter' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('textbox', { name: 'title' }).fill('Cross-browser frontmatter');
   await dialog.getByRole('button', { name: 'Save frontmatter' }).click();
   await expect.poll(async () => readFile(markdownFile, 'utf8')).toContain('title: Cross-browser frontmatter');
+  await expect(page).toHaveTitle(/Cross-browser frontmatter/);
+});
+
+for (const fixture of [
+  {
+    format: 'Markdown',
+    route: '/article',
+    file: markdownFile,
+    original: 'Edit this Markdown paragraph and keep existing emphasis.',
+  },
+  {
+    format: 'MDX',
+    route: '/mdx',
+    file: '.tmp/e2e-site/src/pages/mdx.mdx',
+    original: 'Edit this MDX paragraph and save it to the source file.',
+  },
+]) {
+  test(`autosaves ${fixture.format} prose and renders it after reload`, async ({ page }) => {
+    await page.goto(fixture.route);
+    const updated = `Updated ${fixture.format} prose.`;
+    const paragraph = page.getByText(fixture.original, { exact: true });
+    await paragraph.click();
+    await expect(paragraph).toHaveAttribute('contenteditable', 'true');
+    await paragraph.fill(updated);
+    await expect.poll(async () => readFile(fixture.file, 'utf8')).toContain(`\n${updated}\n`);
+
+    await page.reload();
+    await expect(page.getByText(updated, { exact: true })).toBeVisible();
+    if (fixture.format === 'MDX') {
+      await expect(page.getByRole('complementary', { name: 'Component boundary' })).toBeVisible();
+    }
+  });
+}
+
+test('persists disabling and re-enabling editing through the Page editor', async ({ page }) => {
+  await page.goto('/article');
+  const pageEditor = page.getByRole('button', { name: 'Page editor' });
+  const enableEditing = page.getByRole('checkbox', { name: 'Enable editing' });
+  const heading = page.getByRole('heading', { name: 'Editable Markdown' });
+  await openPageEditor(page);
+  await expect(enableEditing).toBeChecked();
+  await enableEditing.click();
+  await expect(enableEditing).not.toBeChecked();
+
+  await page.reload();
+  await openPageEditor(page);
+  await expect(enableEditing).not.toBeChecked();
+  await pageEditor.click();
+  await heading.click();
+  await expect(heading).not.toHaveAttribute('contenteditable', 'true');
+
+  await pageEditor.click();
+  await enableEditing.click();
+  await pageEditor.click();
+  await heading.click();
+  await expect(heading).toHaveAttribute('contenteditable', 'true');
 });

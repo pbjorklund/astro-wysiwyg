@@ -1,0 +1,14 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { embed } from '../data/bound-content.json';
+---
+<BaseLayout title="Data-backed embed">
+  <iframe
+    src={embed.src}
+    title={embed.title}
+    width="320"
+    height="180"
+    loading="lazy"
+    data-astro-wysiwyg-binding={import.meta.env.DEV ? 'example-embed' : undefined}
+  ></iframe>
+</BaseLayout>

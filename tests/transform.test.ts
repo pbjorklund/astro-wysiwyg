@@ -51,6 +51,30 @@ test('adds Astro 7 source locations to static and dynamic editable tags', async 
   assert.equal(await annotateAstroSourceLocations('<p>Text</p>', '/outside/page.astro', '/project'), null);
 });
 
+test('marks literal Astro links outside static prose without overriding bindings or controls', async () => {
+  const original = `<a href='/guide' target="_blank">Learn <em>more</em></a>`;
+  const source = `<main>Å ${original}
+    <p><strong><a href='/inline'>Inline</a></strong></p>
+    <p>{description} <a href='/inline-dynamic'>Inline next to a prop</a></p>
+    <a data-astro-wysiwyg-binding='explicit' href='/bound'>Bound</a>
+    <a data-astro-wysiwyg-ignore href='/native'>Native</a>
+    <div data-astro-wysiwyg-frontmatter='title'><a href='/child'>From metadata</a></div>
+    <a href={destination}>Dynamic</a>
+    <a href='/page'>{label}</a>
+  </main>`;
+  const transformed = await annotateAstroSourceLocations(source, '/project/src/pages/index.astro', '/project');
+  assert.equal(transformed?.match(/data-astro-wysiwyg-raw-html/g)?.length, 2);
+  assert.match(transformed ?? '', /<a data-astro-wysiwyg="[A-Za-z0-9_-]+" data-astro-wysiwyg-raw-html data-astro-wysiwyg-link-keeps-click href='\/inline-dynamic'>/);
+  assert.match(transformed ?? '', /<a href='\/inline'>Inline/);
+  const marker = decodeMarker(markerFromHtml(transformed ?? ''));
+  assert.equal(marker.original, original);
+  assert.equal(marker.format, 'astro');
+  assert.equal(source.slice(marker.start, marker.end), original);
+  const legacy = await annotateAstroSourceLocations(source, '/project/src/pages/index.astro', '/project', false);
+  assert.match(legacy ?? '', /data-astro-wysiwyg-raw-html/);
+  assert.doesNotMatch(legacy ?? '', /data-astro-source-loc/);
+});
+
 test('annotates static Astro blocks without changing their source range', async () => {
   const source = '---\nconst title = "Dynamic";\n---\n<main><h1 class="title">Static <em>title</em></h1><p>{title}</p></main>';
   const transformed = await annotateAstroSource(source, '/project/src/pages/index.astro', '/project');
@@ -610,6 +634,16 @@ test('annotates supported Astro, Markdown, and MDX native iframes', async (t) =>
   );
   assert.match(html.value, /^<iframe data-astro-wysiwyg="[A-Za-z0-9_-]+" data-astro-wysiwyg-iframe /);
 
+  const legacy = '<iframe src="https://example.test/player" title="Responsive" width="100%"></iframe>';
+  const figure = `<figure>${legacy}<figcaption>Original caption</figcaption>${legacy}</figure>`;
+  const raw = { type: 'html', value: figure, position: { start: { offset: 0 }, end: { offset: figure.length } } };
+  const otherFile = { path: path.join(root, 'responsive.md'), value: figure };
+  remarkEditableMedia({ root })({ type: 'root', children: [raw] }, otherFile);
+  const markers = [...raw.value.matchAll(/data-astro-wysiwyg="([A-Za-z0-9_-]+)" data-astro-wysiwyg-iframe-source/g)];
+  assert.equal(markers.length, 2);
+  assert.deepEqual(markers.map(match => decodeMarker(match[1]).start), [figure.indexOf(legacy), figure.lastIndexOf(legacy)]);
+  assert.match(raw.value, /<figcaption data-astro-wysiwyg="[A-Za-z0-9_-]+" data-astro-wysiwyg-raw-html>Original caption<\/figcaption>/);
+
   const mdx = {
     type: 'mdxJsxFlowElement', name: 'iframe', attributes: [] as Array<{ type: string; name: string; value: string }>, children: [],
     position: { start: { offset: 0 }, end: { offset: source.length } },
@@ -619,6 +653,29 @@ test('annotates supported Astro, Markdown, and MDX native iframes', async (t) =>
     { path: '/project/embed.mdx', value: source },
   );
   assert.equal(mdx.attributes[1].name, 'data-astro-wysiwyg-iframe');
+
+  for (const [original, expected] of [[legacy, true], [legacy.replace('</iframe>', ''), false]] as const) {
+    const frame = {
+      type: 'mdxJsxFlowElement', name: 'iframe',
+      position: { start: { offset: 0 }, end: { offset: original.length } },
+      attributes: [] as Array<{ type: string; name: string; value: string }>,
+    };
+    remarkEditableMedia({ root })({ type: 'root', children: [frame] }, { path: path.join(root, 'responsive.mdx'), value: original });
+    assert.equal(frame.attributes.some(({ name }) => name === 'data-astro-wysiwyg-iframe-source'), expected);
+    if (expected) assert.equal(decodeMarker(frame.attributes[0].value).original, legacy);
+  }
+
+  const inlineImage = '<img src="/diagram.png" alt="Diagram" />';
+  for (const [attributes, expected] of [
+    [[], true],
+    [[{ type: 'mdxJsxAttribute', name: 'data-test', value: null }], true],
+    [[{ type: 'mdxJsxAttribute', name: 'src', value: { type: 'mdxJsxAttributeValueExpression' } }], false],
+    [[{ type: 'mdxJsxExpressionAttribute', name: 'props', value: '...props' }], false],
+  ] as const) {
+    const image = { type: 'mdxJsxTextElement', name: 'img', attributes: [...attributes], position: { start: { offset: 0 }, end: { offset: inlineImage.length } } };
+    remarkEditableMedia({ root })({ type: 'root', children: [image] }, { path: path.join(root, 'diagram.mdx'), value: inlineImage });
+    assert.equal(image.attributes.some(({ name }) => name === 'data-astro-wysiwyg-raw-html'), expected);
+  }
 
   const element = {
     type: 'element', tagName: 'iframe', properties: {} as Record<string, unknown>, children: [],
@@ -636,6 +693,69 @@ test('annotates supported Astro, Markdown, and MDX native iframes', async (t) =>
     await annotateAstroSource(dynamic, '/project/dynamic.astro', '/project') ?? '',
     /data-astro-wysiwyg-iframe/,
   );
+});
+
+test('keeps inline reference and comment nodes intact inside an editable paragraph', () => {
+  const source = 'See [Guide][help] now. <!-- author note -->';
+  const position = (text: string) => ({ start: { offset: source.indexOf(text) }, end: { offset: source.indexOf(text) + text.length } });
+  const reference = { type: 'element', tagName: 'a', properties: { 'data-astro-wysiwyg-reference-link': '' } as Record<string, unknown>, position: position('[Guide][help]') };
+  const comment = { type: 'raw', value: '<!-- author note -->', position: position('<!-- author note -->'), tagName: undefined as string | undefined, properties: {} as Record<string, unknown> };
+  const paragraph = { type: 'element', tagName: 'p', properties: {} as Record<string, unknown>, position: position(source), children: [reference, comment] };
+  const transform = rehypeEditableBlocks({ root: '/project' });
+  const file = { path: '/project/page.md', value: source };
+  transform({ type: 'root', children: [paragraph] }, file);
+  assert.ok(paragraph.properties['data-astro-wysiwyg']);
+  assert.ok(reference.properties['data-astro-wysiwyg-retain-inline']);
+  assert.equal(reference.properties.contentEditable, 'false');
+  assert.equal(comment.tagName, 'span');
+  assert.equal(comment.properties.hidden, true);
+  for (const raw of [{ type: 'raw', value: '<!-- note -->' }, { type: 'raw', value: '<i>', position: position('See') }, { type: 'element' }]) {
+    const rejects = { ...paragraph, properties: {}, children: [raw] };
+    transform({ type: 'root', children: [rejects] }, file);
+    assert.deepEqual(rejects.properties, {});
+  }
+});
+
+test('wraps an inline MDX component without changing its name, children or attributes', () => {
+  const raw = '<Tip tone="info">Label</Tip>';
+  const source = `See ${raw} for details.`;
+  const component = { type: 'mdxJsxTextElement', name: 'Tip', attributes: [{ type: 'mdxJsxAttribute', name: 'tone', value: 'info' }], children: [{ type: 'text', value: 'Label' }], position: { start: { offset: 4 }, end: { offset: 4 + raw.length } } };
+  const paragraph = { type: 'element', tagName: 'p', properties: {} as Record<string, unknown>, position: { start: { offset: 0 }, end: { offset: source.length } }, children: [component] };
+  const original = structuredClone(component);
+  const transform = rehypeEditableBlocks({ root: '/project' });
+  transform({ type: 'root', children: [paragraph] }, { path: '/project/article.mdx', value: source });
+  assert.ok(paragraph.properties['data-astro-wysiwyg']);
+  assert.deepEqual(component.children, [original]);
+});
+
+test('marks plain full Markdown references without marking shortcut or formatted labels', () => {
+  const source = '[Guide][id]';
+  for (const [referenceType, labelType, expected] of [['full', 'text', true], ['shortcut', 'text', false], ['full', 'strong', false]] as const) {
+    const node = {
+      type: 'linkReference', referenceType, data: { hProperties: {} as Record<string, unknown> },
+      children: [{ type: labelType }], position: { start: { offset: 0 }, end: { offset: source.length } },
+    };
+    remarkEditableMedia({ root: '/project' })({ type: 'root', children: [node] }, { path: '/project/page.md', value: source });
+    assert.equal(Object.hasOwn(node.data.hProperties, 'data-astro-wysiwyg-reference-link'), expected);
+  }
+});
+
+test('uses on-disk Markdown offsets for identical HTML after stripped frontmatter', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'wysiwyg-raw-html-offset-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'entry.md');
+  const html = '<img src="/diagram.png" alt="Diagram" />';
+  const frontmatter = '---\r\ntitle: Entry\r\n---';
+  const body = `\r\n\r\n${html}\r\n\r\n${html}`;
+  await writeFile(file, frontmatter + body);
+  const transform = (value: string) => {
+    const start = value.lastIndexOf(html);
+    const node = { type: 'html', value: html, position: { start: { offset: start }, end: { offset: start + html.length } } };
+    remarkEditableMedia({ root })({ type: 'root', children: [node] }, { path: file, value });
+    return decodeMarker(node.value.match(/data-astro-wysiwyg="([A-Za-z0-9_-]+)"/)![1]);
+  };
+  assert.equal(transform(body).start, (frontmatter + body).lastIndexOf(html));
+  assert.equal(transform(`${body}\r\n`).start, body.lastIndexOf(html));
 });
 
 test('annotates static blockquotes, code blocks, and dividers in Astro, Markdown, and MDX', async (t) => {
@@ -737,14 +857,14 @@ test('skips unsafe and incomplete Markdown nodes while creating missing properti
   assert.match(String(paragraph.properties['data-astro-wysiwyg']), /.+/);
 });
 
-test('skips Markdown constructs that Turndown cannot round-trip safely', () => {
+test('maps Markdown footnotes to prose without annotating generated lists or unknown references', () => {
   const source = 'Footnote[^1].\n\n[^1]: Footnote text.\n\nSee [guide][docs].\n\nSafe [link](/docs) and **bold**.\n';
   const footnoteReference = {
     type: 'element', tagName: 'p', properties: {},
     position: { start: { offset: 0 }, end: { offset: 13 } },
     children: [
       { type: 'text', value: 'Footnote' },
-      { type: 'element', tagName: 'sup', properties: {}, children: [{
+      { type: 'element', tagName: 'sup', properties: {}, position: { start: { offset: 8 }, end: { offset: 12 } }, children: [{
         type: 'element', tagName: 'a', properties: { dataFootnoteRef: true },
         position: { start: { offset: 8 }, end: { offset: 12 } },
         children: [{ type: 'text', value: '1' }],
@@ -787,12 +907,31 @@ test('skips Markdown constructs that Turndown cannot round-trip safely', () => {
       { type: 'text', value: '.' },
     ],
   };
-  const tree = { type: 'root', children: [footnoteReference, footnoteDefinition, referenceLink, safe] };
+  const fakeReference = (position?: { start: { offset: number }; end?: { offset: number } }) => ({
+    ...footnoteReference,
+    properties: {},
+    children: [{ type: 'element', tagName: 'sup', position, children: [{ type: 'element', tagName: 'a', properties: { dataFootnoteRef: true } }] }],
+  });
+  const unknownNotes = [
+    fakeReference(),
+    fakeReference({ start: { offset: 8 } }),
+    fakeReference({ start: { offset: 0 }, end: { offset: 8 } }),
+    { ...footnoteReference, properties: {}, children: [{ type: 'element', tagName: 'sup' }] },
+    { ...footnoteReference, properties: {}, children: [{ type: 'element', tagName: 'a', position: { start: { offset: 8 } } }] },
+  ];
+  delete footnoteReference.children[1].properties;
+  const generatedItem = { type: 'element', tagName: 'li', properties: {}, children: [footnoteDefinition] };
+  const generatedNotes = { type: 'element', tagName: 'section', properties: { dataFootnotes: true }, children: [generatedItem] };
+  const tree = { type: 'root', children: [footnoteReference, generatedNotes, referenceLink, safe, ...unknownNotes] };
 
   rehypeEditableBlocks({ root: '/project' })(tree, { path: '/project/page.md', value: source });
 
-  assert.equal(footnoteReference.properties['data-astro-wysiwyg'], undefined);
-  assert.equal(footnoteDefinition.properties['data-astro-wysiwyg'], undefined);
+  assert.equal(decodeMarker(String(footnoteReference.properties['data-astro-wysiwyg'])).original, 'Footnote[^1].');
+  assert.equal(footnoteReference.children[1].properties?.['data-astro-wysiwyg-footnote'], '[^1]');
+  assert.equal(footnoteReference.children[1].properties?.contentEditable, 'false');
+  assert.equal(decodeMarker(String(footnoteDefinition.properties['data-astro-wysiwyg'])).original, 'Footnote text.');
+  assert.equal(generatedItem.properties['data-astro-wysiwyg'], undefined);
+  assert.ok(unknownNotes.every(note => note.properties['data-astro-wysiwyg'] === undefined));
   assert.equal(referenceLink.properties['data-astro-wysiwyg'], undefined);
   assert.match(String(safe.properties['data-astro-wysiwyg']), /.+/);
 });

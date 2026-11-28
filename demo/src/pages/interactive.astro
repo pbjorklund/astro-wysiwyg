@@ -13,4 +13,8 @@ import BaseLayout from '../layouts/BaseLayout.astro';
     <summary>Editable summary</summary>
     <p>Disclosure content.</p>
   </details>
+  <details data-astro-wysiwyg-ignore={import.meta.env.DEV ? '' : undefined}>
+    <summary>Open navigation disclosure</summary>
+    <p>This control keeps its normal behavior while editing is enabled.</p>
+  </details>
 </BaseLayout>

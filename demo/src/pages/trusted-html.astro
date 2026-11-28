@@ -1,0 +1,10 @@
+---
+import Layout from '../layouts/Layout.astro';
+import document from '../data/trusted-policy.html?raw';
+
+const file = 'src/data/trusted-policy.html';
+const html = import.meta.env.DEV ? (await import('astro-wysiwyg')).annotateHtmlSource(document, file) : document;
+---
+<Layout title="Trusted HTML">
+  <Fragment set:html={html} />
+</Layout>

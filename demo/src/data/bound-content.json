@@ -1,0 +1,17 @@
+{
+  "quote": "First line.\r\nSecond line.",
+  "attribution": "Original author",
+  "embed": {
+    "src": "https://data-embed.example.test/video",
+    "title": "Data-backed player"
+  },
+  "sections": [
+    {
+      "title": "Generated page title",
+      "label": "Read the article",
+      "destination": "/article",
+      "image": "/assets/replace-original.png",
+      "alt": "A sample image"
+    }
+  ]
+}

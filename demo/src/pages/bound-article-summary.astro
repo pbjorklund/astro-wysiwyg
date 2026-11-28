@@ -1,0 +1,11 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { frontmatter as article } from '../data/bound-article.md';
+---
+<BaseLayout title={article.title}>
+  <a
+    href="/bound-article"
+    data-astro-wysiwyg-frontmatter={import.meta.env.DEV ? 'title' : undefined}
+    data-astro-wysiwyg-frontmatter-file={import.meta.env.DEV ? 'src/data/bound-article.md' : undefined}
+  >{article.title}</a>
+</BaseLayout>

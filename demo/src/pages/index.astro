@@ -2,11 +2,14 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 
 const dynamicText = 'Dynamic text stays source-safe';
+const linksLead = 'See how to edit hyperlinks.';
+const linksExampleHref = '/links';
 ---
 <BaseLayout title="Astro editing">
   <h1>Editable Astro page</h1>
   <p class="lead">Edit this text without losing its style.</p>
   <p>{dynamicText}</p>
+  <p>{linksLead} <a href={linksExampleHref}>Open the links example</a></p>
   <p>
     Click a source-backed paragraph or heading. The editor writes safe changes to the
     Astro, Markdown, or MDX file that rendered it.
@@ -35,6 +38,7 @@ const dynamicText = 'Dynamic text stays source-safe';
     <div class="demo-grid">
       <article class="demo-card"><h3><a href="/blocks">Block structure</a></h3><p>Insert, convert, delete, and undo blocks.</p></article>
       <article class="demo-card"><h3><a href="/links">Links</a></h3><p>Add, edit, validate, and remove links.</p></article>
+      <article class="demo-card"><h3><a href="/bound-content">Bound content</a></h3><p>Edit text, links, and image details rendered from JSON.</p></article>
       <article class="demo-card"><h3><a href="/lists">Lists</a></h3><p>Convert paragraphs and switch list types.</p></article>
       <article class="demo-card"><h3><a href="/keyboard">Keyboard</a></h3><p>Enter editing, open the toolbar, save, and finish without a pointer.</p></article>
       <article class="demo-card"><h3><a href="/router-one">Navigation</a></h3><p>Keep one editor instance across ClientRouter navigation.</p></article>

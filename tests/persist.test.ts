@@ -13,6 +13,8 @@ import {
   applySourceStructureEdit,
   applySourceVideoInsert,
   applySourceVideoReplacement,
+  readIframeSource,
+  updateIframeSource,
 } from '../src/persist.ts';
 import { createMarker, decodeMarker, encodeMarker } from '../src/marker.ts';
 
@@ -52,7 +54,7 @@ test('rejects malformed and invalid editor markers', () => {
     { ...valid, end: 0.5 },
     { ...valid, start: 5, end: 4 },
     { ...valid, original: 1 },
-    { ...valid, format: 'html' },
+    { ...valid, format: 'xml' },
     { ...valid, tag: 1 },
     { ...valid, field: 1 },
   ];
@@ -85,6 +87,24 @@ test('saves rich HTML as Markdown while preserving surrounding source', async (t
   assert.equal(beforeWriteFile, file);
   assert.equal(await readFile(file, 'utf8'), 'Before\n\nNew **bold** and _italic_ text\n\nAfter\n');
   assert.equal(decodeMarker(result.marker).original, 'New **bold** and _italic_ text');
+});
+
+test('saves surrounding Markdown without rewriting inline references or comments', async (t) => {
+  const link = '[Guide][help]';
+  const note = '<!-- author note -->';
+  const original = `See ${link} now. ${note}`;
+  const source = `${original}\n\n[help]: /original \"Title\"\n`;
+  const { root, file } = await fixture(source);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const marker = encodeMarker(createMarker('page.md', 0, original.length, original, 'markdown', 'p'));
+  const retained = (value: string) => `data-astro-wysiwyg-retain-inline="${Buffer.from(value).toString('base64url')}"`;
+  await assert.rejects(applySourceEdit(root, { marker, html: 'See Guide now.' }), /Keep the original reference links/);
+  assert.equal(await readFile(file, 'utf8'), source);
+  await applySourceEdit(root, {
+    marker,
+    html: `Please see <a href="/rendered" ${retained(link)}>Guide</a> now. <span hidden ${retained(note)}></span>`,
+  });
+  assert.equal(await readFile(file, 'utf8'), source.replace('See', 'Please see'));
 });
 
 test('atomically replaces source files without changing an open reader', async (t) => {
@@ -169,6 +189,86 @@ test('keeps editor-entered expression delimiters literal in Astro and MDX', asyn
     'Hello &#123;secret&#125; and `{sample}`\n\n```\n{fenced}\n}\n```\n\nAfter ` ``{ticks}`` `, ```a`b``c```, and unmatched \\` &#123;tail&#125;\n',
   );
   assert.equal(await readFile(markdown.file, 'utf8'), 'Hello {name}\n');
+});
+
+test('updates only approved external iframe attributes in the original Markdown', async (t) => {
+  const frame = `<iframe width="100%" title='A &quot;legacy&quot; player' src="https://embed.example.test/first?x=1&amp;y=2" allowfullscreen></iframe>`;
+  const original = `First paragraph.\n\n<figure>\n  ${frame}\n  <figcaption>Unchanged caption.</figcaption>\n</figure>\n`;
+  const { root, file } = await fixture(original);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const offset = original.indexOf(frame);
+  const marker = encodeMarker(createMarker(path.basename(file), offset, offset + frame.length, frame, 'markdown', 'iframe'));
+  const initial = await readIframeSource(root, marker);
+  assert.deepEqual(initial.map(field => [field.name, field.value]), [
+    ['Embed URL', 'https://embed.example.test/first?x=1&y=2'], ['Accessible title', 'A "legacy" player'],
+  ]);
+  const [url, title] = initial;
+  const origins = ['self', 'https://embed.example.test'];
+  await assert.rejects(updateIframeSource(root, marker, { [url.name]: { value: '/elsewhere', original: url.original } }, origins), /same-origin/);
+  await assert.rejects(updateIframeSource(root, marker, { [url.name]: { value: 'https://other.example.test', original: url.original } }, origins), /not approved/);
+  await assert.rejects(updateIframeSource(root, marker, { [title.name]: { value: 'New title', original: title.original } }, []), /not approved/);
+  await assert.rejects(updateIframeSource(root, marker, { [title.name]: { value: true, original: title.original } }, origins), /Unknown iframe field/);
+  await assert.rejects(updateIframeSource(root, marker, { Other: { value: 'Unrelated', original: title.original } }, origins), /Unknown iframe field/);
+  await assert.rejects(updateIframeSource(root, marker, { [title.name]: { value: 'New title', original: 'Stale' } }, origins), { status: 409 });
+  for (const [format, tag, name, source] of [
+    ['astro', 'iframe', 'page.md', frame], ['markdown', 'p', 'page.md', frame],
+    ['markdown', 'iframe', 'page.md', '<div>Not a frame.</div>'], ['markdown', 'iframe', 'page.md', `<figure>${frame}</figure>`],
+    ['markdown', 'iframe', 'page.astro', frame], ['markdown', 'iframe', 'page.md', `${frame}<p>Trailing markup</p>`],
+  ] as const) {
+    if (name === 'page.astro') await writeFile(path.join(root, name), frame);
+    const forged = encodeMarker(createMarker(name, 0, source.length, source, format, tag));
+    await assert.rejects(readIframeSource(root, forged), /not a static external Markdown iframe/);
+  }
+  await updateIframeSource(root, marker, {
+    [url.name]: { value: 'https://embed.example.test/second?c=3&d=4', original: url.original },
+    [title.name]: { value: 'Editor\'s {revised} title', original: title.original },
+  }, origins);
+  assert.equal(await readFile(file, 'utf8'), original
+    .replace('first?x=1&amp;y=2', 'second?c=3&amp;d=4')
+    .replace('A &quot;legacy&quot; player', 'Editor&#39;s &#123;revised&#125; title'));
+  const updated = await readFile(file, 'utf8');
+  const newFrame = updated.slice(offset, updated.indexOf('</iframe>') + '</iframe>'.length);
+  const nextMarker = encodeMarker(createMarker(path.basename(file), offset, offset + newFrame.length, newFrame, 'markdown', 'iframe'));
+  assert.equal((await readIframeSource(root, nextMarker))[1].value, 'Editor\'s {revised} title');
+  await assert.rejects(readIframeSource(root, marker), { status: 409 });
+});
+
+test('preserves Markdown footnotes and rejects an unknown source reference', async (t) => {
+  const original = 'See the source[^one].';
+  const definition = 'Read the [source](/old).';
+  const source = `${original}\n\n[^one]: ${definition}\n`;
+  const { root, file } = await fixture(source);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const marker = encodeMarker(createMarker('page.md', 0, original.length, original, 'markdown', 'p'));
+  for (const value of ['', '[^unknown]', 'anything']) {
+    await assert.rejects(applySourceEdit(root, {
+      marker, html: `See <sup data-astro-wysiwyg-footnote="${value}">1</sup>.`,
+    }), /reference does not match/);
+  }
+  assert.equal(await readFile(file, 'utf8'), source);
+  await applySourceEdit(root, { marker, html: 'Consult the source<sup data-astro-wysiwyg-footnote="[^one]">1</sup>.' });
+  const definitionStart = source.indexOf(definition);
+  const noteMarker = encodeMarker(createMarker('page.md', definitionStart, definitionStart + definition.length, definition, 'markdown', 'p'));
+  await applySourceEdit(root, { marker: noteMarker, html: 'Read the <a href="/new">source</a>. <a data-footnote-backref href="#cite">↩</a>' });
+  assert.equal(await readFile(file, 'utf8'), 'Consult the source[^one].\n\n[^one]: Read the [source](/new).\n');
+});
+
+test('preserves original inline image markup while saving nearby Markdown and Astro prose', async (t) => {
+  const markdown = '[![Screen](/old.png \'Original title\')](/guide) Read the guide. `![example](/illustration.png)`';
+  const astro = '<p><img src={image.src} alt="Screen" width="120" /> Read the guide.</p>';
+  for (const [extension, original, html, expected] of [
+    ['.md', markdown, '<a href="/guide"><img src="/_image?optimized" alt="Screen"></a> Open the guide. <code>![example](/illustration.png)</code>', markdown.replace('Read the guide', 'Open the guide')],
+    ['.astro', astro, '<img src="/_image?optimized" alt="Screen"> Open the guide.', astro.replace('Read the guide', 'Open the guide')],
+  ] as const) {
+    const { root, file } = await fixture(`${original}\n`, extension);
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const marker = encodeMarker(createMarker(path.basename(file), 0, original.length, original, extension === '.md' ? 'markdown' : 'astro', 'p'));
+    await assert.rejects(applySourceEdit(root, { marker, html: 'No image left.' }), /Use the image editor/);
+    await assert.rejects(applySourceEdit(root, { marker, html: html + '<img src="/pasted.png">' }), /Use the image editor/);
+    if (extension === '.md') await assert.rejects(applySourceEdit(root, { marker, tag: 'hr', html }), /Use the image editor/);
+    await applySourceEdit(root, { marker, html });
+    assert.equal(await readFile(file, 'utf8'), `${expected}\n`);
+  }
 });
 
 test('sanitizes pasted HTML before writing deployable source', async (t) => {
@@ -1220,6 +1320,27 @@ test('rejects Astro opening tags with unterminated attributes', async (t) => {
     }),
     /no longer editable/,
   );
+});
+
+test('saves only changed inline Astro destinations and discards generated scope attributes', async (t) => {
+  const block = `<p class="lead">Read <a href = '/before' lang='en'>this</a> or\r\n  <a href="/unchanged?a=1&b=2">that</a>.</p>`;
+  const source = `---\r\n---\r\n<section>${block}</section>\r\n`;
+  const { root, file } = await fixture(source, '.astro');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const start = source.indexOf(block);
+  const marker = encodeMarker(createMarker('page.astro', start, start + block.length, block, 'astro', 'p'));
+  const html = 'Read <a href="/after?a=1&amp;b=2" lang="en" data-astro-cid-nfxvlz4h="">this</a> or\n  <a href="/unchanged?a=1&amp;b=2" data-astro-cid-nfxvlz4h="">that</a>.';
+  const result = await applySourceEdit(root, { marker, html });
+  assert.equal(await readFile(file, 'utf8'), source.replace("'/before'", "'/after?a=1&amp;b=2'"));
+
+  const withoutLink = html.replace(/<a[^>]+>this<\/a>/, '<strong data-astro-cid-nfxvlz4h="" data-reference="keep">this</strong>');
+  const second = await applySourceEdit(root, { marker: result.marker, html: withoutLink });
+  const edited = await readFile(file, 'utf8');
+  assert.match(edited, /<strong data-reference="keep">this<\/strong>/);
+  assert.doesNotMatch(edited, /data-astro-cid/);
+
+  await applySourceEdit(root, { marker: second.marker, html: withoutLink.replace('href="/unchanged', 'href="/rewritten').replace('that', 'also that') });
+  assert.match(await readFile(file, 'utf8'), /href="\/rewritten\?a=1&amp;b=2">also that/);
 });
 
 test('preserves Astro element attributes and changes only its static inner HTML', async (t) => {

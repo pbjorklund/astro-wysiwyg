@@ -18,7 +18,7 @@ test('previews, cancels, and inserts a validated same-origin iframe', async ({ p
   };
 
   let dialog = await open();
-  await expect(dialog.getByText('Allowed sources: self.')).toBeVisible();
+  await expect(dialog.getByText('Allowed sources: self, https://data-embed.example.test.')).toBeVisible();
   await dialog.getByRole('button', { name: 'Preview iframe' }).click();
   await dialog.getByLabel('Embed URL').fill('/embed-preview');
   await dialog.getByLabel('Accessible title').fill('Cancelled status embed');

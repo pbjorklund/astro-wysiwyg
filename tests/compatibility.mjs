@@ -12,8 +12,13 @@ if (!tarballArgument || !astroVersion) {
 
 const tarball = path.resolve(tarballArgument);
 const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-compatibility-'));
+const origin = 'http://127.0.0.1:4329';
+const base = '/docs';
+const endpoint = '/_editor/save';
 const pageFile = path.join(root, 'src/pages/index.astro');
 const markdownFile = path.join(root, 'src/pages/markdown.md');
+const inlineLink = `<p>See <a href = '/docs/markdown' lang='en'>this guide</a> for details.</p>`;
+const mixedLink = `<p>{'Generated copy'} <a href='/docs/markdown'>this mixed link</a>.</p>`;
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 let server;
 
@@ -32,9 +37,12 @@ try {
 import { defineConfig } from 'astro/config';
 import wysiwyg from 'astro-wysiwyg';
 
-export default defineConfig({ integrations: [wysiwyg()] });
+export default defineConfig({
+  base: ${JSON.stringify(base)},
+  integrations: [wysiwyg({ endpoint: ${JSON.stringify(endpoint)} })],
+});
 `),
-    writeFile(pageFile, '<p>Compatibility smoke</p>\n'),
+    writeFile(pageFile, `<p>Compatibility smoke</p>\n<a href="/docs/markdown">Read the guide</a>\n${inlineLink}\n${mixedLink}\n<style> a { color: blue; } </style>\n`),
     writeFile(markdownFile, '# Markdown compatibility\n'),
   ]);
 
@@ -43,7 +51,7 @@ export default defineConfig({ integrations: [wysiwyg()] });
   const astroPackage = JSON.parse(await readFile(path.join(astroPackageRoot, 'package.json'), 'utf8'));
   const astroCli = path.join(astroPackageRoot, astroPackage.bin.astro);
   server = spawn(process.execPath, [
-    astroCli, 'dev', '--host', '127.0.0.1', '--port', '4329',
+    astroCli, 'dev', '--ignore-lock', '--host', '127.0.0.1', '--port', '4329',
   ], {
     cwd: root,
     env: { ...process.env, NODE_NO_WARNINGS: '1' },
@@ -52,13 +60,23 @@ export default defineConfig({ integrations: [wysiwyg()] });
   const output = collectOutput(server);
   await waitForServer(server, output);
 
-  const pageResponse = await fetch('http://127.0.0.1:4329/');
+  const pageResponse = await fetch(`${origin}${base}/`);
   assert.equal(pageResponse.status, 200);
   const pageHtml = await pageResponse.text();
   assert.match(pageHtml, /Compatibility smoke/);
   assert.match(pageHtml, /data-astro-source-file=/);
+  const anchor = pageHtml.match(/<a [^>]*data-astro-wysiwyg="([A-Za-z0-9_-]+)"[^>]*data-astro-wysiwyg-raw-html[^>]*>Read the guide<\/a>/);
+  assert.ok(anchor, 'Standalone Astro links should expose original source fields');
+  const linkContext = `raw-html:${anchor[1]}`;
+  const linkRead = await post({ frontmatter: 'read', contextMarker: linkContext });
+  assert.equal(linkRead.response.status, 200, linkRead.body.error);
+  assert.equal(linkRead.body.fields.find(field => field.name === 'Link destination')?.value, '/docs/markdown');
+  const linkSave = await post({ frontmatter: 'update', contextMarker: linkContext, changes: {
+    'Link destination': { original: '/docs/markdown', value: '/docs/markdown#audit' },
+  } });
+  assert.equal(linkSave.response.status, 200, linkSave.body.error);
 
-  const markdownResponse = await fetch('http://127.0.0.1:4329/markdown');
+  const markdownResponse = await fetch(`${origin}${base}/markdown`);
   assert.equal(markdownResponse.status, 200);
   assert.match(await markdownResponse.text(), /<h1 data-astro-wysiwyg=/);
 
@@ -75,7 +93,31 @@ export default defineConfig({ integrations: [wysiwyg()] });
     tag: 'p',
   });
   assert.equal(saved.response.status, 200, saved.body.error);
-  assert.equal(await readFile(pageFile, 'utf8'), '<p>Compatibility updated</p>\n');
+  const savedSource = `<p>Compatibility updated</p>\n<a href="/docs/markdown#audit">Read the guide</a>\n${inlineLink}\n${mixedLink}\n<style> a { color: blue; } </style>\n`;
+  assert.equal(await readFile(pageFile, 'utf8'), savedSource);
+
+  const inline = await post({ sourceFile: pageFile, sourceLocation: '3:2' });
+  assert.equal(inline.response.status, 200, inline.body.error);
+  const inlineSave = await post({
+    marker: inline.body.marker,
+    html: 'See <a href="/docs/markdown#inline" lang="en" data-astro-cid-cwzifbce="">this guide</a> for details.',
+    tag: 'p',
+  });
+  assert.equal(inlineSave.response.status, 200, inlineSave.body.error);
+  const inlineSource = savedSource.replace("'/docs/markdown'", "'/docs/markdown#inline'");
+  assert.equal(await readFile(pageFile, 'utf8'), inlineSource);
+
+  const mixedMarker = pageHtml.match(/<a [^>]*data-astro-wysiwyg="([A-Za-z0-9_-]+)"[^>]*data-astro-wysiwyg-raw-html[^>]*>this mixed link<\/a>/);
+  assert.ok(mixedMarker, 'Literal anchors in mixed Astro blocks should expose source fields');
+  const mixedSave = await post({ frontmatter: 'update', contextMarker: `raw-html:${mixedMarker[1]}`, changes: {
+    'Link destination': { original: '/docs/markdown', value: '/docs/markdown#mixed' },
+  } });
+  assert.equal(mixedSave.response.status, 200, mixedSave.body.error);
+  assert.equal(await readFile(pageFile, 'utf8'), inlineSource.replace("'/docs/markdown'", "'/docs/markdown#mixed'"));
+
+  const updatedPage = await fetch(`${origin}${base}/`);
+  assert.equal(updatedPage.status, 200);
+  assert.match(await updatedPage.text(), /<p[^>]*>Compatibility updated<\/p>/);
 
   await stopServer(server);
   server = undefined;
@@ -86,7 +128,7 @@ export default defineConfig({ integrations: [wysiwyg()] });
 }
 
 async function post(payload) {
-  const response = await fetch('http://127.0.0.1:4329/_astro-wysiwyg/save', {
+  const response = await fetch(`${origin}${endpoint}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -116,7 +158,7 @@ async function waitForServer(child, output) {
   for (let attempt = 0; attempt < 120; attempt += 1) {
     if (child.exitCode !== null) throw new Error(`Astro dev exited early.\n${output.text}`);
     try {
-      const response = await fetch('http://127.0.0.1:4329/');
+      const response = await fetch(`${origin}${base}/`);
       if (response.ok) return;
     } catch {
       // Wait for Astro to bind the development port.

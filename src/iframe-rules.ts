@@ -57,10 +57,7 @@ export function normalizeIframeOrigins(values: string[] = ['self']): string[] {
 
 export function validateIframeFields(fields: IframeFields, origins: readonly string[]): IframeFields {
   const src = validateIframeUrl(fields.src, origins);
-  const title = fields.title.trim();
-  if (!title || title.length > 300 || hasControlCharacters(title)) {
-    throw new IframeRuleError('Give the iframe an accessible title.');
-  }
+  const title = validateIframeTitle(fields.title);
   const width = validateDimension(fields.width, 'width');
   const height = validateDimension(fields.height, 'height');
   if (!IFRAME_LOADING_VALUES.includes(fields.loading)) {
@@ -85,6 +82,14 @@ export function validateIframeFields(fields: IframeFields, origins: readonly str
     sandbox,
     allowFullscreen: fields.allowFullscreen,
   };
+}
+
+export function validateIframeTitle(value: string): string {
+  const title = value.trim();
+  if (!title || title.length > 300 || hasControlCharacters(title)) {
+    throw new IframeRuleError('Give the iframe an accessible title.');
+  }
+  return title;
 }
 
 export function validateIframeUrl(value: string, origins: readonly string[]): string {

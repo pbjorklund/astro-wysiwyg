@@ -4,5 +4,5 @@ import RouterLayout from '../layouts/RouterLayout.astro';
 <RouterLayout>
   <h1>Router page one</h1>
   <p>First routed block.</p>
-  <a href="/router-two">Open router page two</a>
+  <a href="/router-two" data-astro-wysiwyg-ignore={import.meta.env.DEV ? '' : undefined}>Open router page two</a>
 </RouterLayout>

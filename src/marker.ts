@@ -1,4 +1,4 @@
-export type EditableFormat = 'astro' | 'frontmatter' | 'markdown';
+export type EditableFormat = 'astro' | 'frontmatter' | 'markdown' | 'html';
 
 export interface SourceMarker {
   version: 1;
@@ -54,7 +54,7 @@ function isSourceMarker(value: unknown): value is SourceMarker {
     && Number(marker.start) >= 0
     && Number(marker.end) >= Number(marker.start)
     && typeof marker.original === 'string'
-    && (marker.format === 'astro' || marker.format === 'frontmatter' || marker.format === 'markdown')
+    && (marker.format === 'astro' || marker.format === 'frontmatter' || marker.format === 'markdown' || marker.format === 'html')
     && typeof marker.tag === 'string'
     && (marker.field === undefined || typeof marker.field === 'string');
 }

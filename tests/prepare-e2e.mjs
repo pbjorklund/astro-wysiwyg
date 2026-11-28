@@ -14,7 +14,11 @@ export async function prepareE2eSite(options = {}) {
   await rm(runtimeRoot, { recursive: true, force: true });
   await rm(coverageRoot, { recursive: true, force: true });
   await mkdir(path.dirname(runtimeRoot), { recursive: true });
-  await cp(canonicalRoot, runtimeRoot, { recursive: true });
+  const generatedDirectories = new Set(['.astro', 'dist', 'node_modules']);
+  await cp(canonicalRoot, runtimeRoot, {
+    recursive: true,
+    filter: (source) => !generatedDirectories.has(path.relative(canonicalRoot, source)),
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

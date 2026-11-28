@@ -1,0 +1,7 @@
+---
+import copy from '../data/inline-component.json';
+const target = '#details';
+---
+
+<a href={target} aria-describedby="details"><slot /></a>
+<span id="details" role="tooltip" data-astro-wysiwyg-binding={import.meta.env.DEV ? 'inline-definition' : undefined}>{copy.definition}</span>

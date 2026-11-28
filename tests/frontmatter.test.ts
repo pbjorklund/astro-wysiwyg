@@ -56,6 +56,45 @@ Body text.
 `);
 });
 
+test('reads ordinary YAML tag lists without resolving aliases or coercing values', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-yaml-tags-'));
+  const file = path.join(root, 'post.md');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = [
+    '---', 'tags: [Microsoft Teams, SharePoint]', 'badValue: [true]', 'aliasValue: [*hidden]',
+    'unknownTag: [!custom x]', 'badSyntax: [x [y]]', 'notSequence: [x]: [y]', '---', 'Body.', '',
+  ].join('\n');
+  await writeFile(file, source);
+  const token = 'frontmatter:source=post.md&field=tags&field=badValue&field=aliasValue&field=unknownTag&field=badSyntax&field=notSequence';
+  assert.deepEqual(await readFrontmatterFields(root, token), [{
+    name: 'tags', value: 'Microsoft Teams, SharePoint', type: 'list', original: '[Microsoft Teams, SharePoint]',
+  }]);
+  await updateFrontmatterFields(root, token, { tags: { value: 'OneNote, SharePoint', original: '[Microsoft Teams, SharePoint]' } });
+  assert.equal(await readFile(file, 'utf8'), source.replace('[Microsoft Teams, SharePoint]', '["OneNote","SharePoint"]'));
+});
+
+test('limits an explicit frontmatter binding to its named fields and source file', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-bound-frontmatter-'));
+  const sourceRoot = path.join(root, 'src');
+  const file = path.join(sourceRoot, 'post.md');
+  const original = '---\ntitle: Article\nimage: /before.png\nimageAlt: Before\n---\nBody.\n';
+  await mkdir(sourceRoot);
+  await writeFile(file, original);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const context = 'frontmatter:source=src%2Fpost.md&field=image&field=imageAlt';
+  assert.deepEqual((await readFrontmatterFields(root, context, sourceRoot)).map((field) => field.name), ['image', 'imageAlt']);
+  const marker = encodeMarker(createMarker('src/post.md', 0, 0, '', 'markdown', 'p'));
+  assert.equal((await readFrontmatterFields(root, `frontmatter:marker=${marker}&field=title`, sourceRoot))[0].value, 'Article');
+  await assert.rejects(readFrontmatterFields(root, 'frontmatter:source=src%2Fpost.md', sourceRoot), { status: 400 });
+  await assert.rejects(readFrontmatterFields(root, 'frontmatter:source=src%2Fpost.md&field=image.alt', sourceRoot), { status: 400 });
+  await assert.rejects(readFrontmatterFields(root, 'frontmatter:field=image', sourceRoot), { status: 400 });
+  await assert.rejects(readFrontmatterFields(root, 'frontmatter:source=other.md&field=image', sourceRoot), { status: 403 });
+  await assert.rejects(updateFrontmatterFields(root, context, { title: { original: 'Article', value: 'Other' } }, sourceRoot), { status: 400 });
+  assert.equal(await readFile(file, 'utf8'), original);
+  await updateFrontmatterFields(root, context, { image: { original: '/before.png', value: '/after.png' } }, sourceRoot);
+  assert.equal(await readFile(file, 'utf8'), original.replace('/before.png', '"/after.png"'));
+});
+
 test('rejects a frontmatter field that changed after it was read', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-frontmatter-'));
   const file = path.join(root, 'post.md');
@@ -115,6 +154,7 @@ Body.
   assert.deepEqual(await readFrontmatterFields(root, marker), [
     { name: 'safe', type: 'list', value: 'New York, Stockholm', original: '["New York", "Stockholm"]' },
     { name: 'empty', type: 'list', value: '', original: '[]' },
+    { name: 'yaml', type: 'list', value: 'one, two', original: '[one, two]' },
   ]);
   await assert.rejects(
     updateFrontmatterFields(root, marker, {
@@ -152,7 +192,7 @@ test('parses scalar fallbacks and skips multiline frontmatter', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-frontmatter-'));
   const file = path.join(root, 'post.md');
   const source = `---
-brokenList: [not json]
+brokenList: [one,,two]
 brokenQuote: "broken\\x"
 single: 'it''s valid'
 plain: plain value

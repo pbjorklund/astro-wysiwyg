@@ -1,8 +1,12 @@
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { MARKDOWN_EDITABLE_BLOCK_TAGS } from './editable-tags.ts';
 import { createMarker, encodeMarker } from './marker.ts';
 import { addVideoMarkerAttributes, inspectSourceVideoFigure } from './video-markup.ts';
 import { addIframeMarkerAttributes, inspectSourceIframe } from './iframe-markup.ts';
+import { findExternalIframeSources } from './iframe-source.ts';
+import { findRawElements, RAW_HTML_MARKER } from './raw-html.ts';
+import { inlineComment, isInlineComponentName, RETAIN_INLINE, retainedValue } from './markdown-inline-retention.ts';
 
 const BLOCK_TAGS = new Set(MARKDOWN_EDITABLE_BLOCK_TAGS);
 const TURNDOWN_INLINE_TAGS = new Set([
@@ -27,10 +31,11 @@ interface HastNode {
 
 interface MdastNode {
   type: string;
+  referenceType?: string;
   data?: { hName?: string; hProperties?: Record<string, unknown> };
   name?: string;
   value?: string;
-  attributes?: Array<{ type: string; name: string; value: string }>;
+  attributes?: Array<{ type: string; name: string; value: unknown }>;
   children?: MdastNode[];
   position?: HastPosition;
 }
@@ -56,11 +61,22 @@ export function remarkEditableMedia(options: RehypeEditableOptions) {
     const relative = path.relative(options.root, file.path);
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return;
     const source = String(file.value);
+    const sourcePath = file.path;
+    const relativeFile = relative.split(path.sep).join('/');
+    let bodyOffset: number | undefined;
+    const fileOffset = () => bodyOffset ??= markdownBodyOffset(sourcePath, source);
     visitMdast(tree, (node) => {
       const start = node.position?.start?.offset;
       const end = node.position?.end?.offset;
       if (start === undefined || end === undefined) return;
       const original = source.slice(start, end);
+      if (node.type === 'linkReference' && node.referenceType === 'full' && node.children?.every(child => child.type === 'text')) {
+        const offset = fileOffset();
+        const marker = encodeMarker(createMarker(relativeFile, offset + start, offset + end, original, 'markdown', 'reference-link'));
+        node.data ??= {};
+        node.data.hProperties = { ...node.data.hProperties, 'data-astro-wysiwyg': marker, 'data-astro-wysiwyg-reference-link': '' };
+        return;
+      }
       const staticTag = node.type === 'blockquote'
         ? 'blockquote'
         : node.type === 'code'
@@ -84,7 +100,10 @@ export function remarkEditableMedia(options: RehypeEditableOptions) {
         : inspectSourceIframe(original)
           ? { tag: 'iframe', attribute: 'data-astro-wysiwyg-iframe', add: addIframeMarkerAttributes }
           : undefined;
-      if (!media) return;
+      if (!media) {
+        markStaticHtml(node, original, relativeFile, start, fileOffset);
+        return;
+      }
       const marker = encodeMarker(createMarker(
         relative.split(path.sep).join('/'), start, end, original, 'markdown', media.tag,
       ));
@@ -98,9 +117,49 @@ export function remarkEditableMedia(options: RehypeEditableOptions) {
           { type: 'mdxJsxAttribute', name: 'data-astro-wysiwyg', value: marker },
           { type: 'mdxJsxAttribute', name: media.attribute, value: '' },
         );
+        return true;
       }
     });
   };
+}
+
+function markdownBodyOffset(file: string, body: string): number {
+  try {
+    const source = readFileSync(file, 'utf8');
+    return source.endsWith(body) ? source.length - body.length : 0;
+  } catch {
+    // Virtual Markdown inputs and unsaved files have no stable on-disk body offset.
+    return 0;
+  }
+}
+
+function markStaticHtml(node: MdastNode, source: string, file: string, start: number, fileOffset: () => number): void {
+  const candidates = () => [
+    ...findExternalIframeSources(source).map(frame => ({ ...frame, tag: 'iframe', attribute: 'data-astro-wysiwyg-iframe-source' })),
+    ...findRawElements(source).map(element => ({ ...element, attribute: RAW_HTML_MARKER })),
+  ];
+  const marker = (element: { start: number; end: number; tag: string }) => encodeMarker(createMarker(
+    file, fileOffset() + start + element.start, fileOffset() + start + element.end,
+    source.slice(element.start, element.end), 'markdown', element.tag,
+  ));
+  if (node.type === 'html') {
+    const elements = candidates();
+    if (!elements.length) return;
+    node.value = elements.sort((a, b) => b.start - a.start).reduce((updated, element) => {
+      const afterName = element.start + element.tag.length + 1;
+      return updated.slice(0, afterName) + ` data-astro-wysiwyg="${marker(element)}" ${element.attribute}` + updated.slice(afterName);
+    }, source);
+  } else if ((node.type === 'mdxJsxFlowElement' || node.type === 'mdxJsxTextElement')
+    && node.name && /^(?:iframe|img|a|figcaption|video)$/.test(node.name)
+    && !node.attributes?.some(({ type, value }) => type !== 'mdxJsxAttribute' || (value !== null && typeof value !== 'string'))) {
+    const element = candidates().find(item => item.tag === node.name && item.start === 0 && item.end === source.length);
+    if (!element) return;
+    node.attributes ??= [];
+    node.attributes.push(
+      { type: 'mdxJsxAttribute', name: 'data-astro-wysiwyg', value: marker(element) },
+      { type: 'mdxJsxAttribute', name: element.attribute, value: '' },
+    );
+  }
 }
 
 export function rehypeEditableBlocks(options: RehypeEditableOptions) {
@@ -111,8 +170,10 @@ export function rehypeEditableBlocks(options: RehypeEditableOptions) {
     const source = String(file.value);
     const staticMarkers = [...(file.data?.astroWysiwygStaticMarkers ?? [])];
 
-    visit(tree, (node) => {
+    visit(tree, (node, inFootnotes) => {
       const tag = (node.tagName ?? node.name)?.toLowerCase();
+      // The generated list item spans the definition prefix, which is not editable prose.
+      if (inFootnotes && tag === 'li') return false;
       const staticMarkerIndex = staticMarkers.findIndex((candidate) => candidate.tag === tag);
       if (staticMarkerIndex >= 0) {
         const [candidate] = staticMarkers.splice(staticMarkerIndex, 1);
@@ -178,20 +239,65 @@ function isStaticMarkdownContentBlock(tag: string, source: string): boolean {
     && !/[{}]|<\/?[A-Z][A-Za-z0-9.]*/.test(value);
 }
 
-function visitMdast(node: MdastNode, callback: (node: MdastNode) => void): void {
-  callback(node);
+function visitMdast(node: MdastNode, callback: (node: MdastNode) => boolean | void): void {
+  if (callback(node)) return;
   for (const child of node.children ?? []) visitMdast(child, callback);
 }
 
-function visit(node: HastNode, callback: (node: HastNode) => boolean | void): void {
-  if (callback(node)) return;
-  for (const child of node.children ?? []) visit(child, callback);
+function visit(node: HastNode, callback: (node: HastNode, inFootnotes: boolean) => boolean | void, inFootnotes = false): void {
+  if (callback(node, inFootnotes)) return;
+  const childrenInFootnotes = inFootnotes || isFootnoteFlag(node.properties?.dataFootnotes);
+  for (const child of node.children ?? []) visit(child, callback, childrenInFootnotes);
+}
+
+function isFootnoteFlag(value: unknown): boolean {
+  return value === true || value === '';
 }
 
 function isRoundTripSafeInlineNode(node: HastNode, source: string): boolean {
   if (node.type === 'text') return true;
+  const comment = node.type === 'raw' || node.type === 'comment';
+  const reference = node.tagName === 'a' && node.properties?.['data-astro-wysiwyg-reference-link'] !== undefined;
+  const component = node.type === 'mdxJsxTextElement' && isInlineComponentName(node.name);
+  if (comment || reference || component) {
+    const start = node.position?.start?.offset;
+    const end = node.position?.end?.offset;
+    if (start === undefined || end === undefined) return false;
+    const original = source.slice(start, end);
+    if (comment) {
+      if (!inlineComment.test(original)) return false;
+      node.type = 'element';
+      node.tagName = 'span';
+      delete node.value;
+      node.children = [];
+      node.properties = { hidden: true, ariaHidden: 'true' };
+    } else if (component) {
+      const originalComponent = { ...node };
+      node.type = 'element';
+      node.tagName = 'span';
+      delete node.name;
+      delete node.attributes;
+      node.children = [originalComponent];
+      node.properties = { 'data-astro-wysiwyg-inline-component': '' };
+    }
+    node.properties = { ...node.properties, contentEditable: 'false', [RETAIN_INLINE]: retainedValue(original) };
+    return true;
+  }
   if (node.type !== 'element' || !node.tagName) return false;
   const tag = node.tagName.toLowerCase();
+  if (tag === 'sup' && node.children?.some((child) => isFootnoteFlag(child.properties?.dataFootnoteRef))) {
+    const start = node.position?.start?.offset;
+    const end = node.position?.end?.offset;
+    if (start === undefined || end === undefined) return false;
+    const original = source.slice(start, end);
+    if (!/^\[\^[^\[\]\s]+\]$/u.test(original)) return false;
+    node.properties = { ...node.properties, contentEditable: 'false', 'data-astro-wysiwyg-footnote': original, 'data-astro-wysiwyg-ignore': '' };
+    return true;
+  }
+  if (tag === 'a' && node.properties && isFootnoteFlag(node.properties.dataFootnoteBackref)) {
+    node.properties['data-astro-wysiwyg-ignore'] = '';
+    return true;
+  }
   if (!TURNDOWN_INLINE_TAGS.has(tag)) return false;
   if (tag === 'a' && !isRoundTripSafeLink(node, source)) return false;
   if (tag === 'img') return isRoundTripSafeImage(node, source);

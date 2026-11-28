@@ -8,6 +8,7 @@ import { inspectSourceVideoFigure } from './video-markup.ts';
 import { inspectSourceIframe } from './iframe-markup.ts';
 import { SourceEditError } from './persist.ts';
 import { resolveRenderedFrontmatterMarker } from './frontmatter.ts';
+import { findAstroLiteralLink, RAW_HTML_MARKER } from './raw-html.ts';
 
 const BLOCK_TAGS = new Set(EDITABLE_BLOCK_TAGS);
 const SOURCE_LOCATION_TAGS = new Set([...EDITABLE_BLOCK_TAGS, 'figure', 'iframe']);
@@ -115,7 +116,7 @@ export async function resolveAstroSourceMarker(
     }
     if (hasDynamicText(node)) dynamicTag = tag;
     if (!node.children?.length || !BLOCK_TAGS.has(tag)) return;
-    if (node.children.every(isStaticInlineNode) && node.children.every((child) => hasResolvableImageSources(child, source))) {
+    if (isStaticEditableBlock(node, source)) {
       matches.push(node);
       return;
     }
@@ -216,6 +217,7 @@ export async function annotateAstroSourceLocations(
   source: string,
   id: string,
   root: string,
+  addSourceLocations = true,
 ): Promise<string | null> {
   const cleanId = id.split('?', 1)[0];
   const relative = path.relative(root, cleanId);
@@ -223,10 +225,24 @@ export async function annotateAstroSourceLocations(
 
   const result = await parse(source, { position: true });
   const insertions: Insertion[] = [];
-  visit(result.ast as AstroNode, (node) => {
+  visit(result.ast as AstroNode, (node, ancestors) => {
     const tag = node.name?.toLowerCase();
     const start = compilerOffset(source, node.position?.start?.offset);
     const end = compilerOffset(source, node.position?.end?.offset);
+    if (node.type === 'element' && tag === 'a' && start !== undefined && end !== undefined
+      && !blocksLiteralLink(node) && !ancestors.some(blocksLiteralLink)
+      && !ancestors.some(ancestor => isStaticEditableBlock(ancestor, source))) {
+      const sourceEnd = nodeSourceEnd(source, tag, end);
+      const original = source.slice(start, sourceEnd);
+      if (findAstroLiteralLink(original)) {
+        const marker = encodeMarker(createMarker(relative.split(path.sep).join('/'), start, sourceEnd, original, 'astro', 'a'));
+        const insideProse = ancestors.some(ancestor => BLOCK_TAGS.has(ancestor.name?.toLowerCase() ?? ''));
+        const preserveClick = insideProse ? ' data-astro-wysiwyg-link-keeps-click' : '';
+        insertions.push({ offset: start + 2, value: ` data-astro-wysiwyg="${marker}" ${RAW_HTML_MARKER}${preserveClick}` });
+        return;
+      }
+    }
+    if (!addSourceLocations) return;
     const line = node.position?.start?.line;
     const column = node.position?.start?.column;
     const isSourceCandidate = Boolean(tag && (
@@ -306,10 +322,7 @@ export async function annotateAstroSource(
       insertions.push({ offset, value: ` data-astro-wysiwyg="${marker}"` });
       return;
     }
-    if (!BLOCK_TAGS.has(tag)
-      || !node.children?.length
-      || !node.children.every(isStaticInlineNode)
-      || !node.children.every((child) => hasResolvableImageSources(child, source))) return;
+    if (!isStaticEditableBlock(node, source)) return;
 
     /* c8 ignore next -- positioned static compiler elements always have matching opening and closing tags. */
     if (openingEnd < 0 || !original.toLowerCase().endsWith(`</${tag}>`)) return;
@@ -340,9 +353,21 @@ function isStaticDivider(source: string): boolean {
   return /^<hr\s*\/?>$/i.test(source.trim());
 }
 
-function visit(node: AstroNode, callback: (node: AstroNode) => void): void {
-  callback(node);
-  for (const child of node.children ?? []) visit(child, callback);
+function blocksLiteralLink(node: AstroNode): boolean {
+  return Boolean(node.attributes?.some(({ name }) => /^(?:data-astro-wysiwyg(?:-binding|-ignore|-frontmatter)?)$/.test(name)));
+}
+
+function visit(node: AstroNode, callback: (node: AstroNode, ancestors: readonly AstroNode[]) => void, ancestors: AstroNode[] = []): void {
+  callback(node, ancestors);
+  ancestors.push(node);
+  for (const child of node.children ?? []) visit(child, callback, ancestors);
+  ancestors.pop();
+}
+
+function isStaticEditableBlock(node: AstroNode, source: string): boolean {
+  return BLOCK_TAGS.has(node.name?.toLowerCase() ?? '')
+    && Boolean(node.children?.length && node.children.every(isStaticInlineNode)
+      && node.children.every(child => hasResolvableImageSources(child, source)));
 }
 
 function isStaticInlineNode(node: AstroNode): boolean {

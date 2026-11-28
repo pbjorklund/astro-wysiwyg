@@ -152,6 +152,191 @@ test('rejects invalid iframe origin configuration before server setup', () => {
   assert.throws(() => wysiwyg({ iframeOrigins: ['http://player.example.com'] }), /exact HTTPS origins/);
 });
 
+test('save endpoint reads and updates only registered content bindings', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-bound-endpoint-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'content.json');
+  await writeFile(file, '{"heading":"Original"}\n');
+  const middleware = await saveMiddleware(root, {
+    contentBindings: {
+      heading: { file: 'content.json', fields: [{ label: 'Heading', path: ['heading'], kind: 'text' }] },
+    },
+  });
+  const post = (body: object) => send(middleware, JSON.stringify(body));
+  const read = await post({ frontmatter: 'read', contextMarker: 'content:heading' });
+  assert.equal(read.statusCode, 200);
+  assert.deepEqual(JSON.parse(String(read.body)).fields, [
+    { name: 'Heading', type: 'string', original: '"Original"', value: 'Original' },
+  ]);
+  const changes = { Heading: { original: '"Original"', value: 'Revised' } };
+  const denied = await post({ frontmatter: 'update', contextMarker: 'content:unknown', changes });
+  assert.equal(denied.statusCode, 404);
+  assert.equal(await readFile(file, 'utf8'), '{"heading":"Original"}\n');
+  const saved = await post({ frontmatter: 'update', contextMarker: 'content:heading', changes });
+  assert.equal(saved.statusCode, 200);
+  assert.equal(await readFile(file, 'utf8'), '{"heading":"Revised"}\n');
+});
+
+test('save endpoint edits existing Markdown iframe fields without applying insertion defaults', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-legacy-iframe-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'guide.md');
+  const original = '<iframe width="100%" src="https://embed.example.test/watch" title="Original"></iframe>';
+  await writeFile(file, original);
+  const token = encodeMarker(createMarker('guide.md', 0, original.length, original, 'markdown', 'iframe'));
+  const contextMarker = `iframe-source:${token}`;
+  const middleware = await saveMiddleware(root, { iframeOrigins: ['https://embed.example.test'] });
+  const post = (body: object) => send(middleware, JSON.stringify(body));
+  const read = await post({ frontmatter: 'read', contextMarker });
+  assert.equal(read.statusCode, 200);
+  assert.equal(JSON.parse(String(read.body)).fields[1].original, 'Original');
+  const changes = { 'Accessible title': { original: 'Original', value: 'Revised' } };
+  const saved = await post({ frontmatter: 'update', contextMarker, changes });
+  assert.equal(saved.statusCode, 200);
+  assert.equal(await readFile(file, 'utf8'), original.replace('Original', 'Revised'));
+});
+
+test('save endpoint edits a literal Astro link without replacing its HTML or accepting expressions', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-astro-link-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'link.astro');
+  const anchor = `<a class="button" href='/original' target="_blank">Read <strong>the guide</strong></a>`;
+  const dynamic = `<a href={destination}>Learn more</a>`;
+  const source = `<main>Å\n  ${anchor}\n  ${dynamic}\n</main>\n`;
+  await writeFile(file, source);
+  const context = (input: string) => {
+    const start = source.indexOf(input);
+    return `raw-html:${encodeMarker(createMarker('link.astro', start, start + input.length, input, 'astro', 'a'))}`;
+  };
+  const middleware = await saveMiddleware(root);
+  const post = (body: object) => send(middleware, JSON.stringify(body));
+  const contextMarker = context(anchor);
+  assert.equal((await post({ frontmatter: 'read', contextMarker: context(dynamic) })).statusCode, 400);
+  const read = await post({ frontmatter: 'read', contextMarker });
+  assert.equal(read.statusCode, 200);
+  assert.deepEqual(JSON.parse(String(read.body)).fields.map((field: { name: string; value: string }) => [field.name, field.value]), [
+    ['Link destination', '/original'], ['Link text 1', 'Read'], ['Link text 2', 'the guide'],
+  ]);
+  const update = (destination: string) => post({ frontmatter: 'update', contextMarker, changes: {
+    'Link text 2': { original: 'the guide', value: 'the {new} guide' },
+    'Link destination': { original: '/original', value: destination },
+  } });
+  assert.equal((await update('javascript:void(0)')).statusCode, 400);
+  assert.equal(await readFile(file, 'utf8'), source);
+  assert.equal((await update('/docs?from=original&lang=sv')).statusCode, 200);
+  assert.equal(await readFile(file, 'utf8'), source.replace('/original', '/docs?from=original&amp;lang=sv').replace('the guide', 'the &#123;new&#125; guide'));
+  assert.equal((await post({ frontmatter: 'read', contextMarker })).statusCode, 409);
+});
+
+test('save endpoint updates individual raw HTML fields in their Markdown source', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-raw-html-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'guide.mdx');
+  const caption = `<figcaption style="color: inherit;">A &amp; B <a href='/old'>More</a> Final sentence.</figcaption>`;
+  const image = `<img src='/old.png' alt='Original' width="300" />`;
+  const original = `<figure>\n  ${image}\n  ${caption}\n</figure>\n`;
+  await writeFile(file, original);
+  const context = (value: string, tag: string, format: 'markdown' | 'astro' = 'markdown') => {
+    const start = original.indexOf(value);
+    return `raw-html:${encodeMarker(createMarker('guide.mdx', start, start + value.length, value, format, tag))}`;
+  };
+  const middleware = await saveMiddleware(root);
+  const post = (body: object) => send(middleware, JSON.stringify(body));
+  const contextMarker = context(caption, 'figcaption');
+  const read = await post({ frontmatter: 'read', contextMarker });
+  assert.equal(read.statusCode, 200);
+  assert.deepEqual(JSON.parse(String(read.body)).fields, [
+    { name: 'Caption 1', type: 'string', value: 'A & B', original: 'A &amp; B' },
+    { name: 'Caption 2', type: 'string', value: 'Final sentence.', original: 'Final sentence.' },
+  ]);
+  for (const invalid of [context(caption, 'p'), context(caption, 'figcaption', 'astro'), context(original, 'figure')]) {
+    assert.equal((await post({ frontmatter: 'read', contextMarker: invalid })).statusCode, 400);
+  }
+  for (const [name, value, old, status] of [
+    ['Missing', 'New', 'A &amp; B', 400], ['Caption 1', true, 'A &amp; B', 400],
+    ['Caption 1', 'New', 'stale', 409], ['Caption 1', '', 'A &amp; B', 400], ['Caption 1', 'Line\nBreak', 'A &amp; B', 400],
+  ] as const) {
+    const response = await post({ frontmatter: 'update', contextMarker, changes: { [name]: { original: old, value } } });
+    assert.equal(response.statusCode, status);
+  }
+  assert.equal((await post({ frontmatter: 'update', contextMarker: context(image, 'img'), changes: { 'Image source': { original: '/old.png', value: 'http://insecure.example.test/asset.png' } } })).statusCode, 400);
+  assert.equal(await readFile(file, 'utf8'), original);
+  const saved = await post({ frontmatter: 'update', contextMarker, changes: {
+    'Caption 1': { original: 'A &amp; B', value: "Editor's <new> *{caption}*" },
+  } });
+  assert.equal(saved.statusCode, 200);
+  assert.equal(await readFile(file, 'utf8'), original.replace('A &amp; B', 'Editor&#39;s &lt;new&gt; &#42;&#123;caption&#125;&#42;'));
+  assert.equal((await post({ frontmatter: 'read', contextMarker })).statusCode, 409);
+  const updatedImage = await post({ frontmatter: 'update', contextMarker: context(image, 'img'), changes: {
+    'Image source': { original: '/old.png', value: '/new.png' }, 'Alternative text': { original: 'Original', value: '' },
+  } });
+  assert.equal(updatedImage.statusCode, 200);
+  assert.equal(await readFile(file, 'utf8'), original.replace('A &amp; B', 'Editor&#39;s &lt;new&gt; &#42;&#123;caption&#125;&#42;').replace("src='/old.png' alt='Original'", "src='/new.png' alt=''"));
+});
+
+test('edits only the explicitly registered HTML documents and refuses structural writes', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-trusted-html-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = '<p class="policy">Current &amp; archived <strong>terms</strong>.</p>';
+  for (const file of ['registered.html', 'unregistered.html', 'different.md']) await writeFile(path.join(root, file), source);
+  await symlink(path.join(root, 'unregistered.html'), path.join(root, 'alias.html'));
+  const middleware = await saveMiddleware(root, { htmlSources: ['registered.html', 'alias.html', 'different.md'] });
+  const marker = (file: string) => encodeMarker(createMarker(file, 0, source.length, source, 'html', 'p'));
+  const post = (body: object) => send(middleware, JSON.stringify(body));
+  for (const file of ['unregistered.html', 'alias.html', 'different.md']) {
+    assert.equal((await post({ frontmatter: 'read', contextMarker: `raw-html:${marker(file)}` })).statusCode, 403);
+  }
+  const contextMarker = `raw-html:${marker('registered.html')}`;
+  const read = await post({ frontmatter: 'read', contextMarker });
+  assert.equal(read.statusCode, 200);
+  assert.equal(JSON.parse(String(read.body)).fields[0].value, 'Current & archived');
+  const update = await post({ frontmatter: 'update', contextMarker, changes: {
+    'Text 1': { original: 'Current &amp; archived', value: 'Current <approved>' },
+  } });
+  assert.equal(update.statusCode, 200);
+  assert.equal(await readFile(path.join(root, 'registered.html'), 'utf8'), source.replace('Current &amp; archived', 'Current &lt;approved&gt;'));
+  assert.equal(await readFile(path.join(root, 'unregistered.html'), 'utf8'), source);
+  assert.equal((await post({ marker: marker('registered.html'), html: '<p>Changed</p>' })).statusCode, 403);
+});
+
+test('updates a Markdown reference and its shared definition atomically', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-reference-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const link = '[This guide][GUIDE]';
+  const source = `Intro ${link} and [follow it][guide].\n\n[guide]: </old> "Title"\n`;
+  const file = path.join(root, 'article.md');
+  await writeFile(file, source);
+  const start = source.indexOf(link);
+  const token = (tag = 'reference-link') => `reference-link:${encodeMarker(createMarker('article.md', start, start + link.length, link, 'markdown', tag))}`;
+  const middleware = await saveMiddleware(root);
+  const post = (body: object) => send(middleware, JSON.stringify(body));
+  const read = await post({ frontmatter: 'read', contextMarker: token() });
+  assert.equal(read.statusCode, 200);
+  assert.deepEqual(JSON.parse(String(read.body)).fields.map((field: { value: string }) => field.value), ['This guide', '/old']);
+  assert.equal((await post({ frontmatter: 'read', contextMarker: token('p') })).statusCode, 400);
+  const update = (changes: object) => post({ frontmatter: 'update', contextMarker: token(), changes });
+  for (const changes of [
+    { Missing: { value: '/new', original: '</old>' } },
+    { 'Link text': { value: false, original: 'This guide' } },
+    { 'Link text': { value: ' ', original: 'This guide' } },
+    { 'Link text': { value: 'Line\nBreak', original: 'This guide' } },
+    { 'Shared link destination': { value: 'file:///example', original: '</old>' } },
+  ]) assert.equal((await update(changes)).statusCode, 400);
+  assert.equal((await update({ 'Shared link destination': { value: '/new', original: 'stale' } })).statusCode, 409);
+  assert.equal(await readFile(file, 'utf8'), source);
+  const saved = await update({ 'Link text': { value: 'A [guide]', original: 'This guide' }, 'Shared link destination': { value: '/guide(new)', original: '</old>' } });
+  assert.equal(saved.statusCode, 200);
+  assert.equal(await readFile(file, 'utf8'), source.replace('This guide', 'A \\[guide\\]').replace('</old>', '</guide(new)>'));
+  await writeFile(file, source.replace('</old>', '/old'));
+  assert.equal((await update({ 'Shared link destination': { value: '/new(part)', original: '/old' } })).statusCode, 200);
+  assert.ok((await readFile(file, 'utf8')).includes('[guide]: </new(part)>'));
+  await writeFile(file, source.replace('</old>', '/old'));
+  assert.equal((await update({ 'Shared link destination': { value: '/new', original: '/old' } })).statusCode, 200);
+  assert.ok((await readFile(file, 'utf8')).includes('[guide]: /new'));
+  await writeFile(file, source.replace('[guide]: </old> "Title"\n', ''));
+  assert.equal((await post({ frontmatter: 'read', contextMarker: token() })).statusCode, 409);
+});
+
 test('save endpoint persists a same-origin JSON edit', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'astro-wysiwyg-endpoint-'));
   const file = path.join(root, 'page.md');
