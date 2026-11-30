@@ -82,7 +82,9 @@ test('operates a form input without editing its bound label', async ({ page }) =
   await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue('Generated page title');
 });
 
-test('grows bound copy as it wraps without changing URL fields', async ({ page }) => {
+test('grows bound copy as it wraps without changing URL fields', async ({ page, baseURL }) => {
+  // Keep Vite's automatic reload from racing the explicit post-save navigation.
+  await page.routeWebSocket(url => url.host === new URL(baseURL!).host, () => {});
   await page.goto('/bound-content');
   await page.getByRole('link', { name: 'Read the article' }).press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Edit bound content' });
