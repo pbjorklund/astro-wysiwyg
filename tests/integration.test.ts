@@ -166,7 +166,7 @@ test('save endpoint reads and updates only registered content bindings', async (
   const read = await post({ frontmatter: 'read', contextMarker: 'content:heading' });
   assert.equal(read.statusCode, 200);
   assert.deepEqual(JSON.parse(String(read.body)).fields, [
-    { name: 'Heading', type: 'string', original: '"Original"', value: 'Original' },
+    { name: 'Heading', type: 'string', original: '"Original"', value: 'Original', multiline: true },
   ]);
   const changes = { Heading: { original: '"Original"', value: 'Revised' } };
   const denied = await post({ frontmatter: 'update', contextMarker: 'content:unknown', changes });

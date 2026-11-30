@@ -106,6 +106,20 @@ Render the values from that file and attach the binding ID in development:
 
 Click the bound element or focus it and press Enter to open its fields. Use numeric path segments for array indexes. Register `media` fields for image or video references, and `text` fields for copy and alt text. Link references accept relative paths, HTTP(S), `mailto:`, and `tel:`; media references accept relative paths and HTTPS. Use `route-path` when a component appends subpaths or fragments to a root-relative route such as `/policy/upcoming/`. It requires a trailing slash and rejects queries, fragments, and external URLs. For data-backed iframes, use `iframe-url` and `iframe-title`. Bound iframe URLs must use an exact HTTPS origin in `iframeOrigins`; same-origin URLs are not allowed because the binding cannot check the frame's sandbox. Click **Edit iframe** to open the bound fields. Use the dedicated iframe editor for supported source-markup embeds. The source file must be valid JSON inside Astro's configured `srcDir`, and each field must point to one existing string. Saves reject conflicting edits and leave unrelated JSON untouched. To enforce a rule across fields, add a server-side `validate(document)` to the binding. It receives the proposed JSON document after all field edits. Return a message to reject the entire save or return nothing to accept it. Bindings do not change component layout or behavior. To keep a navigation toggle or another behavior-only control out of the editor, apply `data-astro-wysiwyg-ignore={import.meta.env.DEV ? '' : undefined}` to the control or its container. See the complete example at [`demo/src/pages/bound-content.astro`](demo/src/pages/bound-content.astro).
 
+Bound `text` fields use full-width text areas that grow as copy wraps, then scroll once they reach their height limit. In browsers without CSS `field-sizing` support, resize the text area manually. URL and media reference fields keep their compact inputs.
+
+### Put page metadata in the Astro toolbar
+
+To expose a registered metadata binding under **Page editor > Edit page metadata**, give the page one development-only marker. Its binding should point to the same source as the page title, description, or sharing fields.
+
+```astro
+{import.meta.env.DEV && (
+  <span hidden data-astro-wysiwyg-page-metadata data-astro-wysiwyg-binding="page-metadata"></span>
+)}
+```
+
+The marker adds no on-page button. Pages without a marker don't show this action.
+
 ### Bind article frontmatter
 
 Use `data-astro-wysiwyg-frontmatter` to name the Markdown or MDX fields that supply an element, including generated breadcrumbs and cover images. Pass comma-separated field names to open only those fields. The editor uses the current Markdown body as context unless you supply a source path relative to the project root, such as an Astro collection entry's `filePath`:

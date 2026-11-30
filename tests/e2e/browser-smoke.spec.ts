@@ -82,6 +82,29 @@ test('operates a form input without editing its bound label', async ({ page }) =
   await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue('Generated page title');
 });
 
+test('grows bound copy as it wraps without changing URL fields', async ({ page }) => {
+  await page.goto('/bound-content');
+  await page.getByRole('link', { name: 'Read the article' }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Edit bound content' });
+  const label = dialog.getByRole('textbox', { name: 'Link label' });
+  const destination = dialog.getByRole('textbox', { name: 'Destination' });
+  await expect(label).toHaveJSProperty('tagName', 'TEXTAREA');
+  await expect(destination).toHaveJSProperty('tagName', 'INPUT');
+  const labelHeight = () => label.evaluate(element => element.getBoundingClientRect().height);
+  const initialHeight = await labelHeight();
+  const copy = 'Longer generated copy wraps without inserting a line break. '.repeat(12).trim();
+  await label.fill(copy);
+  await expect.poll(labelHeight).toBeGreaterThan(initialHeight);
+  await label.fill('Short label');
+  await expect.poll(labelHeight).toBe(initialHeight);
+  await label.fill(copy);
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await expect.poll(async () => JSON.parse(await readFile('.tmp/e2e-site/src/data/bound-content.json', 'utf8')).sections[0].label).toBe(copy);
+  await page.getByRole('link', { name: copy }).press('Enter');
+  await expect(label).toHaveValue(copy);
+  await expect.poll(labelHeight).toBeGreaterThan(initialHeight);
+});
+
 test('uses one roving stop for editable block focus', async ({ page }) => {
   await page.goto('/focus-order');
   const paragraphs = page.locator('main > p');

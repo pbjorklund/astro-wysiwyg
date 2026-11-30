@@ -6,6 +6,12 @@ export interface EditorPreferences {
 
 export const PREFERENCES_EVENT = 'astro-wysiwyg:preferences';
 export const FRONTMATTER_EVENT = 'astro-wysiwyg:open-frontmatter';
+export const PAGE_METADATA_EVENT = 'astro-wysiwyg:open-page-metadata';
+export const PAGE_METADATA_SELECTOR = '[data-astro-wysiwyg-page-metadata][data-astro-wysiwyg-binding]';
+
+export function pageMetadataBinding(): string | undefined {
+  return document.querySelector(PAGE_METADATA_SELECTOR)?.getAttribute('data-astro-wysiwyg-binding')?.trim() || undefined;
+}
 export const CREATE_COLLECTION_ENTRY_EVENT = 'astro-wysiwyg:create-collection-entry';
 export const PREFERENCES_KEY = 'astro-wysiwyg-preferences';
 export const DEFAULT_PREFERENCES: EditorPreferences = {

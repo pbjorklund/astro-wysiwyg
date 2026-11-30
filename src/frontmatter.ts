@@ -12,6 +12,7 @@ export interface FrontmatterField {
   type: FrontmatterFieldType;
   value: string | boolean;
   original: string;
+  multiline?: true;
 }
 
 export interface FrontmatterChange {

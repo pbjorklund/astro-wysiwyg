@@ -5,6 +5,8 @@ import {
   CREATE_COLLECTION_ENTRY_EVENT,
   DEFAULT_PREFERENCES,
   FRONTMATTER_EVENT,
+  PAGE_METADATA_EVENT,
+  pageMetadataBinding,
   PREFERENCES_EVENT,
   PREFERENCES_KEY,
   readPreferences,
@@ -68,8 +70,10 @@ test('toolbar app renders settings, opens authoring actions, and follows placeme
   const window = installWindow();
   const canvas = window.document.createElement('div');
   let placementHandler: ((event: { placement: 'bottom-left' }) => void) | undefined;
+  let toggled: (() => void) | undefined;
   toolbarApp.init(canvas as never, {
     onToolbarPlacementUpdated(handler: typeof placementHandler) { placementHandler = handler; },
+    onToggled(handler: typeof toggled) { toggled = handler; },
   } as never);
 
   const toolbarWindow = canvas.querySelector<HTMLElement>('astro-dev-toolbar-window');
@@ -96,6 +100,25 @@ test('toolbar app renders settings, opens authoring actions, and follows placeme
   assert.equal(collectionEntryOpened, true);
   assert.match(canvas.querySelector('.collection-entry p')?.textContent ?? '', /local content collection/i);
 
+  const metadata = canvas.querySelector<HTMLElement>('.page-metadata')!;
+  assert.equal(metadata.hidden, true);
+  const marker = window.document.createElement('span');
+  marker.setAttribute('data-astro-wysiwyg-page-metadata', '');
+  marker.setAttribute('data-astro-wysiwyg-binding', '  ');
+  window.document.body.append(marker);
+  assert.equal(pageMetadataBinding(), undefined);
+  marker.setAttribute('data-astro-wysiwyg-binding', ' page-metadata ');
+  toggled?.();
+  assert.equal(metadata.hidden, false);
+  assert.equal(pageMetadataBinding(), 'page-metadata');
+  let metadataOpened = false;
+  window.document.addEventListener(PAGE_METADATA_EVENT, () => { metadataOpened = true; });
+  metadata.querySelector<HTMLButtonElement>('button')?.click();
+  assert.equal(metadataOpened, true);
+  marker.remove();
+  window.document.dispatchEvent(new window.Event('astro:page-load'));
+  assert.equal(metadata.hidden, true);
+
   placementHandler?.({ placement: 'bottom-left' });
   assert.equal((toolbarWindow as HTMLElement & { placement: string }).placement, 'bottom-left');
 });
@@ -106,7 +129,7 @@ test('toolbar app uses the current Astro toolbar placement', () => {
     placement: 'bottom-right',
   };
   const canvas = window.document.createElement('div');
-  toolbarApp.init(canvas as never, { onToolbarPlacementUpdated() {} } as never);
+  toolbarApp.init(canvas as never, { onToolbarPlacementUpdated() {}, onToggled() {} } as never);
   const toolbarWindow = canvas.querySelector<HTMLElement>('astro-dev-toolbar-window');
   assert.equal((toolbarWindow as HTMLElement & { placement: string }).placement, 'bottom-right');
 });

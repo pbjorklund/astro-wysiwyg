@@ -4,7 +4,8 @@ import content from '../data/bound-content.json';
 const section = content.sections[0];
 const bind = (id: string) => import.meta.env.DEV ? id : undefined;
 ---
-<BaseLayout title="Bound content">
+<BaseLayout title={section.title}>
+  {import.meta.env.DEV && <span hidden data-astro-wysiwyg-page-metadata data-astro-wysiwyg-binding="example-title"></span>}
   <h1 data-astro-wysiwyg-binding={bind('example-title')}>{section.title}</h1>
   <blockquote data-astro-wysiwyg-binding={bind('example-quote')}>{content.quote}</blockquote>
   <p data-astro-wysiwyg-binding={bind('example-quote')}>{content.attribution}</p>

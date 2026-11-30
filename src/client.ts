@@ -15,6 +15,9 @@ import { VIDEO_ACCEPT, suggestVideoFilename, videoUploadEndpoint } from './video
 import {
   CREATE_COLLECTION_ENTRY_EVENT,
   FRONTMATTER_EVENT,
+  PAGE_METADATA_EVENT,
+  PAGE_METADATA_SELECTOR,
+  pageMetadataBinding,
   PREFERENCES_EVENT,
   type EditorPreferences,
   readPreferences,
@@ -42,6 +45,7 @@ interface FrontmatterFieldResponse {
   type: 'boolean' | 'date' | 'list' | 'number' | 'string';
   value: string | boolean;
   original: string;
+  multiline?: true;
 }
 
 interface FrontmatterChangeRequest {
@@ -196,6 +200,7 @@ export function startEditor(options: EditorOptions): void {
   globalStyle.dataset.astroWysiwygStyle = '';
   globalStyle.setAttribute(PERSIST_ATTRIBUTE, STYLE_PERSIST_KEY);
   globalStyle.textContent = `
+    ${PAGE_METADATA_SELECTOR} { display: none !important; }
     html[data-astro-wysiwyg-enabled] :is(${EDITABLE_SELECTOR}) { cursor: text; }
     html[data-astro-wysiwyg-enabled] :is([data-astro-wysiwyg-video], [data-astro-wysiwyg-iframe]) { cursor: default; }
     [data-astro-wysiwyg-iframe-shell] { display: inline-grid; max-width: 100%; position: relative; vertical-align: top; }
@@ -243,6 +248,10 @@ export function startEditor(options: EditorOptions): void {
   document.addEventListener('selectionchange', onSelectionChange);
   document.addEventListener(PREFERENCES_EVENT, onPreferences);
   document.addEventListener(FRONTMATTER_EVENT, () => void openFrontmatterEditor());
+  document.addEventListener(PAGE_METADATA_EVENT, () => {
+    const binding = pageMetadataBinding();
+    if (binding) void openFrontmatterEditor(undefined, `content:${binding}`);
+  });
   document.addEventListener(CREATE_COLLECTION_ENTRY_EVENT, () => void openCollectionEntryEditor());
   window.addEventListener('scroll', positionToolbar, true);
   window.addEventListener('resize', positionToolbar);
@@ -2752,11 +2761,11 @@ export function startEditor(options: EditorOptions): void {
         setFrontmatterMessage(frontmatterFields.length ? '' : 'No simple frontmatter fields were found.');
       }
       const preferredInput = preferredField
-        ? fields.querySelector<HTMLInputElement>(
+        ? fields.querySelector<HTMLElement>(
           `[data-frontmatter-field="${CSS.escape(preferredField)}"]`,
         )
         : undefined;
-      (preferredInput ?? fields.querySelector<HTMLInputElement>('input'))?.focus();
+      (preferredInput ?? fields.querySelector<HTMLElement>('[data-frontmatter-field]'))?.focus();
     } catch (error) {
       /* istanbul ignore next -- Fetch and response failures are Error instances in browsers. */
       setFrontmatterMessage(error instanceof Error ? error.message : 'Frontmatter could not be loaded.');
@@ -2766,10 +2775,10 @@ export function startEditor(options: EditorOptions): void {
   function renderFrontmatterFields(container: HTMLElement, fields: FrontmatterFieldResponse[]): void {
     for (const field of fields) {
       const label = document.createElement('label');
-      label.className = 'frontmatter-field';
+      label.className = field.multiline ? 'frontmatter-field frontmatter-field--prose' : 'frontmatter-field';
       const name = document.createElement('span');
       name.textContent = field.name;
-      const multiline = field.type === 'string' && /[\r\n]/.test(String(field.value));
+      const multiline = field.type === 'string' && (field.multiline || /[\r\n]/.test(String(field.value)));
       const input = multiline ? document.createElement('textarea') : document.createElement('input');
       input.dataset.frontmatterField = field.name;
       input.setAttribute('aria-label', field.name);
@@ -3500,6 +3509,8 @@ export function toolbarMarkup(): string {
       .frontmatter-field > span { overflow-wrap: anywhere; color: #cbd5e1; }
       .frontmatter-field input:not([type="checkbox"]), .frontmatter-field textarea { min-width: 0; min-height: 44px; padding: 0 8px; color: #111827; background: #fff; border: 1px solid #94a3b8; border-radius: 5px; font: 14px/1.2 ui-sans-serif, system-ui, sans-serif; }
       .frontmatter-field textarea { padding-block: 8px; resize: vertical; }
+      .frontmatter-field--prose { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+      .frontmatter-field--prose textarea { box-sizing: border-box; width: 100%; min-height: 80px; max-height: max(80px, min(18rem, 50vh)); field-sizing: content; }
       .frontmatter-field input[type="checkbox"] { width: 24px; height: 24px; }
       .frontmatter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #475569; }
       .frontmatter-message { overflow-wrap: anywhere; color: #fecaca; font-size: 12px; }

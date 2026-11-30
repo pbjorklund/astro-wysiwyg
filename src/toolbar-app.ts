@@ -3,6 +3,8 @@ import { lucideIcon } from './lucide-icons.ts';
 import {
   CREATE_COLLECTION_ENTRY_EVENT,
   FRONTMATTER_EVENT,
+  PAGE_METADATA_EVENT,
+  pageMetadataBinding,
   type EditorPreferences,
   readPreferences,
   updatePreferences,
@@ -49,6 +51,7 @@ export default defineToolbarApp({
         h2 { margin: 0 0 5px; color: #fff; font: 400 16px/1.3 system-ui, sans-serif; }
         p { margin: 0; max-width: 430px; color: #b9bec7; font: 14px/1.5 system-ui, sans-serif; }
         .authoring-action { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 14px 0; border-top: 1px solid #343841; }
+        .authoring-action[hidden] { display: none; }
         button { min-height: 44px; padding: 7px 12px; color: #fff; background: #6d28d9; border: 1px solid #8b5cf6; border-radius: 6px; font: 600 14px/1.2 system-ui, sans-serif; cursor: pointer; }
         button:hover { background: #7c3aed; }
         button:focus-visible { outline: 3px solid #c4b5fd; outline-offset: 2px; }
@@ -57,6 +60,10 @@ export default defineToolbarApp({
       <header><span class="mark" aria-hidden="true">${lucideIcon('file-pen-line')}</span><h1>Page editor</h1></header>
       <hr />
       <section class="settings" aria-label="Page editor settings"></section>
+      <section class="page-metadata authoring-action" aria-labelledby="page-metadata-title" hidden>
+        <span><h2 id="page-metadata-title">Page metadata</h2><p>Edit the title, description, or other metadata configured for this page.</p></span>
+        <button type="button">Edit page metadata</button>
+      </section>
       <section class="frontmatter authoring-action" aria-labelledby="frontmatter-title">
         <span><h2 id="frontmatter-title">Article metadata</h2><p>Edit the current Markdown or MDX page's frontmatter.</p></span>
         <button type="button">Edit frontmatter</button>
@@ -86,6 +93,14 @@ export default defineToolbarApp({
       container.append(label);
     }
 
+    const metadata = windowElement.querySelector<HTMLElement>('.page-metadata')!;
+    const refreshMetadata = () => { metadata.hidden = !pageMetadataBinding(); };
+    refreshMetadata();
+    app.onToggled(refreshMetadata);
+    document.addEventListener('astro:page-load', refreshMetadata);
+    metadata.querySelector('button')?.addEventListener('click', () => {
+      document.dispatchEvent(new CustomEvent(PAGE_METADATA_EVENT));
+    });
     windowElement.querySelector<HTMLButtonElement>('.frontmatter button')?.addEventListener('click', () => {
       document.dispatchEvent(new CustomEvent(FRONTMATTER_EVENT));
     });

@@ -29,7 +29,7 @@ export function selectContentBinding(
 export async function readContentBinding(root: string, sourceRoot: string, binding: ContentBinding): Promise<FrontmatterField[]> {
   const file = await resolveBindingFile(root, sourceRoot, binding.file);
   return [...resolveFields(await readFile(file, 'utf8'), binding).values()]
-    .map(({ field }) => field);
+    .map(({ field, kind }) => kind === 'text' ? { ...field, multiline: true } : field);
 }
 
 export async function updateContentBinding(
