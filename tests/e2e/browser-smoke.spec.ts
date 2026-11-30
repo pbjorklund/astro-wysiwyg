@@ -100,6 +100,9 @@ test('grows bound copy as it wraps without changing URL fields', async ({ page }
   await label.fill(copy);
   await dialog.getByRole('button', { name: 'Save changes' }).click();
   await expect.poll(async () => JSON.parse(await readFile('.tmp/e2e-site/src/data/bound-content.json', 'utf8')).sections[0].label).toBe(copy);
+  await expect(dialog).toBeHidden();
+  await page.goto('/bound-content');
+  await expect(page.locator('html')).toHaveAttribute('data-astro-wysiwyg-enabled', '');
   await page.getByRole('link', { name: copy }).press('Enter');
   await expect(label).toHaveValue(copy);
   await expect.poll(labelHeight).toBeGreaterThan(initialHeight);
