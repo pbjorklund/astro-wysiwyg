@@ -1,0 +1,16 @@
+---
+interface Props {
+  label: string;
+  binding?: string;
+}
+
+const { label, binding } = Astro.props;
+---
+{import.meta.env.DEV && (binding ? (
+  <button type="button" tabindex="0" hidden data-astro-wysiwyg-edit-control data-astro-wysiwyg-binding={binding}>{label}</button>
+) : (
+  <details hidden data-astro-wysiwyg-edit-control>
+    <summary data-astro-wysiwyg-ignore>{label}</summary>
+    <slot />
+  </details>
+))}

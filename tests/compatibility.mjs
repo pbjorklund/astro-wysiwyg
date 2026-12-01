@@ -44,6 +44,11 @@ export default defineConfig({
 `),
     writeFile(pageFile, `<p>Compatibility smoke</p>\n<a href="/docs/markdown">Read the guide</a>\n${inlineLink}\n${mixedLink}\n<style> a { color: blue; } </style>\n`),
     writeFile(markdownFile, '# Markdown compatibility\n'),
+    writeFile(path.join(root, 'src/pages/edit-control.astro'), `---
+import EditControl from 'astro-wysiwyg/EditControl.astro';
+---
+<EditControl label="Edit compatibility fixture" binding="compatibility" />
+`),
   ]);
 
   await run(npm, ['install', '--no-audit', '--no-fund'], root);
@@ -75,6 +80,10 @@ export default defineConfig({
     'Link destination': { original: '/docs/markdown', value: '/docs/markdown#audit' },
   } });
   assert.equal(linkSave.response.status, 200, linkSave.body.error);
+
+  const editControlResponse = await fetch(`${origin}${base}/edit-control`);
+  assert.equal(editControlResponse.status, 200);
+  assert.match(await editControlResponse.text(), /<button[^>]+data-astro-wysiwyg-edit-control[^>]+data-astro-wysiwyg-binding="compatibility"[^>]*>Edit compatibility fixture<\/button>/);
 
   const markdownResponse = await fetch(`${origin}${base}/markdown`);
   assert.equal(markdownResponse.status, 200);

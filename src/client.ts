@@ -201,6 +201,22 @@ export function startEditor(options: EditorOptions): void {
   globalStyle.setAttribute(PERSIST_ATTRIBUTE, STYLE_PERSIST_KEY);
   globalStyle.textContent = `
     ${PAGE_METADATA_SELECTOR} { display: none !important; }
+    [data-astro-wysiwyg-edit-control] { display: none !important; }
+    html[data-astro-wysiwyg-enabled] [data-astro-wysiwyg-edit-control] { display: block !important; }
+    :is(button[data-astro-wysiwyg-edit-control], details[data-astro-wysiwyg-edit-control] > summary) {
+      box-sizing: border-box; width: fit-content; max-width: 100%; min-height: 44px;
+      margin-block: .35rem; padding: .5rem .65rem;
+      color: #3b157c; background: #f4efff; border: 1px dashed #783dc3; border-radius: 6px;
+      font: 600 13px/1.4 system-ui, sans-serif; cursor: pointer;
+    }
+    html[data-astro-wysiwyg-enabled] button[data-astro-wysiwyg-edit-control] { display: inline-block !important; }
+    :is(button[data-astro-wysiwyg-edit-control], details[data-astro-wysiwyg-edit-control] > summary)::before {
+      content: 'Astro editor · Dev only' / ''; display: inline-block; margin-inline-end: .45rem;
+      padding: .1rem .3rem; border-radius: 3px; color: white; background: #5b269c; font-size: 11px;
+    }
+    :is(button[data-astro-wysiwyg-edit-control], details[data-astro-wysiwyg-edit-control] > summary):focus-visible {
+      outline: 2px solid #5b269c; outline-offset: 3px;
+    }
     html[data-astro-wysiwyg-enabled] :is(${EDITABLE_SELECTOR}) { cursor: text; }
     html[data-astro-wysiwyg-enabled] :is([data-astro-wysiwyg-video], [data-astro-wysiwyg-iframe]) { cursor: default; }
     [data-astro-wysiwyg-iframe-shell] { display: inline-grid; max-width: 100%; position: relative; vertical-align: top; }

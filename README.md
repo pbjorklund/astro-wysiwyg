@@ -108,6 +108,23 @@ Click the bound element or focus it and press Enter to open its fields. Use nume
 
 Bound `text` fields use full-width text areas that grow as copy wraps, then scroll once they reach their height limit. In browsers without CSS `field-sizing` support, resize the text area manually. URL and media reference fields keep their compact inputs.
 
+### Add development-only edit controls
+
+Use `EditControl` when the public element needs to keep its normal behavior, such as a form submit button. The component renders nothing in a production build. In development it supplies the badge and keyboard focus style, and appears only while editing is enabled.
+
+```astro
+---
+import EditControl from 'astro-wysiwyg/EditControl.astro';
+---
+<EditControl label="Edit submit label" binding="inquiry-submit" />
+
+<EditControl label="Edit legacy redirects">
+  <EditControl label="Edit /old-route/" binding="old-route-redirect" />
+</EditControl>
+```
+
+Pass a registered binding ID to render a button. Omit `binding` to render a disclosure for related controls. Keep the public form, links, and other visitor controls separate. Remove any site CSS for styling or hiding the old editor-only buttons after migrating them.
+
 ### Put page metadata in the Astro toolbar
 
 To expose a registered metadata binding under **Page editor > Edit page metadata**, give the page one development-only marker. Its binding should point to the same source as the page title, description, or sharing fields.

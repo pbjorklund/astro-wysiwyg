@@ -33,6 +33,44 @@ test('updates preferences and placement through the Astro dev toolbar', async ({
   await expect(page.getByRole('dialog', { name: 'Edit frontmatter' })).toHaveCount(0);
 });
 
+test('shows package-owned edit controls only when editing is enabled', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('astro-wysiwyg-preferences', JSON.stringify({ enabled: false, highlights: false }));
+  });
+  await page.goto('/bound-content');
+  const controls = page.locator('[data-astro-wysiwyg-edit-control]');
+  await expect(controls).toHaveCount(3);
+  await expect(page.locator('[data-astro-wysiwyg-edit-control]:visible')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Show details' })).toBeVisible();
+  await page.getByRole('button', { name: 'Page editor' }).click();
+  const toggle = page.getByRole('checkbox', { name: 'Enable editing' });
+  await toggle.click();
+  await expect(page.getByRole('button', { name: 'Edit generated heading', exact: true })).toBeVisible();
+  await toggle.click();
+  await expect(page.locator('[data-astro-wysiwyg-edit-control]:visible')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Show details' })).toBeVisible();
+  await toggle.click();
+  await page.getByRole('button', { name: 'Page editor' }).click();
+  const trigger = page.getByRole('button', { name: 'Edit generated heading', exact: true });
+  await expect(trigger).toBeVisible();
+  await expect(trigger).toHaveJSProperty('tabIndex', 0);
+  expect(await trigger.evaluate(element => getComputedStyle(element, '::before').content)).toContain('Astro editor · Dev only');
+  await trigger.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveCSS('outline-style', 'solid');
+  await trigger.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Edit bound content' });
+  await expect(dialog.getByRole('textbox', { name: 'Title' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await page.getByText('Edit related content', { exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Edit quote and attribution', exact: true }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Quote' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+});
+
 test('edits bound page metadata from the Astro toolbar with no in-page control', async ({ page }) => {
   await page.goto('/bound-content');
   await expect(page.locator('[data-astro-wysiwyg-page-metadata]')).toHaveCount(1);

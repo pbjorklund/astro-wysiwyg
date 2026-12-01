@@ -1,4 +1,5 @@
 ---
+import EditControl from 'astro-wysiwyg/EditControl.astro';
 import BaseLayout from '../layouts/BaseLayout.astro';
 import content from '../data/bound-content.json';
 const section = content.sections[0];
@@ -20,6 +21,10 @@ const bind = (id: string) => import.meta.env.DEV ? id : undefined;
     <input aria-label="Bound placeholder" placeholder={section.title} data-astro-wysiwyg-binding={bind('example-title')} />
   </div>
   <button type="button" id="show-bound-section" data-astro-wysiwyg-ignore={import.meta.env.DEV ? '' : undefined}>Show details</button>
+  <EditControl label="Edit generated heading" binding="example-title" />
+  <EditControl label="Edit related content">
+    <EditControl label="Edit quote and attribution" binding="example-quote" />
+  </EditControl>
   <div id="bound-details"></div>
   <template id="bound-details-template">
     <section><h2 data-astro-wysiwyg-binding={bind('example-title')}>{section.title}</h2></section>
