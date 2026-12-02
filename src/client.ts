@@ -511,6 +511,21 @@ export function startEditor(options: EditorOptions): void {
     if (!preferences.enabled) return;
     const target = event.target;
     if (!(target instanceof Element) || target.closest(IGNORE_SELECTOR)) return;
+    const link = target.closest<HTMLAnchorElement>('a[href]');
+    if (link && (event.ctrlKey || event.metaKey)) {
+      // Browsers don't follow a link inside our contenteditable block natively.
+      if (active?.contains(link) && validHref(link.href)) {
+        event.preventDefault();
+        const navigation = document.createElement('a');
+        navigation.href = link.href;
+        navigation.target = '_blank';
+        navigation.rel = `${link.rel} noopener`.trim();
+        navigation.referrerPolicy = link.referrerPolicy;
+        if (link.hasAttribute('download')) navigation.download = link.download;
+        navigation.click();
+      }
+      return;
+    }
     if (target.closest(RAW_VIDEO_SELECTOR)) return;
     const videoTrigger = target.closest(RAW_VIDEO_TRIGGER);
     if (videoTrigger?.previousElementSibling instanceof HTMLVideoElement) {
@@ -534,7 +549,6 @@ export function startEditor(options: EditorOptions): void {
     if (!block) return;
     const component = target.closest(INLINE_COMPONENT);
     if (component && !component.contains(block)) return;
-    const link = target.closest<HTMLAnchorElement>('a[href]');
     // Preserve navigation in generated prose; a focused link still opens its fields on Enter.
     if (link?.hasAttribute('data-astro-wysiwyg-link-keeps-click')) return;
     // An inline text link navigates until its surrounding block has an edit marker.

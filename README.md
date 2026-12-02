@@ -24,6 +24,8 @@ npm run dev
 
 Open **Page editor** in Astro's development toolbar to turn editing, autosave, or editable outlines on and off, edit supported frontmatter fields, or create an entry in a writable local content collection. The in-page toolbar groups formatting by task, keeps common actions in reach, and uses named **Text style**, **Insert**, and **Replace block** menus. The content picker can add a paragraph, heading, bulleted or numbered list, blockquote, code block, divider, image, video, or iframe. Select a supported static block to replace its type without re-entering text. The editor confirms changes that remove formatting, list structure, quoted or code semantics, or content, and **Undo** restores the prior source-backed block. Media replacement preserves compatible source markup, while iframe editing requires a validated preview before saving. The toolbar wraps at narrow widths and supports arrow-key navigation from `Alt+F10`. The **Save** button presses down while a write is in progress, then turns into a clear **Saved** confirmation. Saving keeps the active block, selection, scroll position, and toolbar in place, while external source changes still reload normally. Article body blocks remain editable in place. Clicking a rendered title, description, tag, or other value that matches the current content file opens the frontmatter editor at that field. Other dynamic content shows one compact, dismissible notice without moving the page. Inline text links inside unresolved Astro blocks still navigate. To edit a supported block around an inline link, start editing from its surrounding text or with the keyboard.
 
+The **Page editor** panel scrolls on short screens and wraps its action rows on narrow screens so the last actions stay reachable.
+
 ## Explore and develop
 
 The maintained [`demo/`](demo/) site shows Astro, Markdown, MDX, formatting, links, context-aware static content types, local content collection creation, images, native video, safe iframes, frontmatter, navigation, interactive-content guards, and recovery behavior.
@@ -177,6 +179,8 @@ Image replacement supports one recognized image in a source-backed block:
 - Astro `<img>` elements using a dedicated default import such as `src={photo.src}` can switch to another relative source asset while keeping the import name. Shared imports remain read-only.
 
 The image replacement picker keeps compatible markup and changes only the image reference and alt text. It does not handle remote URLs, SVG files, generated expressions, ambiguous blocks with several images, or framework image components.
+
+To follow a link without turning editing off, Ctrl-click it (Command-click on Mac). The link opens in another tab, leaving the editor and any unsaved text in the original tab.
 
 For links written directly in an `.astro` template with a quoted `href`, click a standalone link to edit its destination, accessible label, or existing text. For a link beside generated copy, focus the link and press Enter to edit; clicking it still navigates. For links inside editable prose, open the block, place the cursor inside the link, then use the Link toolbar button. Changing only the destination of a quoted link preserves the surrounding source. Use `data-astro-wysiwyg-ignore` for a control that should keep its native action while editing is on.
 

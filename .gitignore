@@ -2,7 +2,8 @@ node_modules/
 .astro/
 dist/
 .tmp/
-.af/
+**/.af/*
+!/.af/config
 test-results/
 playwright-report/
 /artwork/demo/

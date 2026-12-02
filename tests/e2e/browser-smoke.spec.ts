@@ -53,6 +53,56 @@ test('follows links inside read-only Astro text with editing enabled', async ({ 
   await expect(page).toHaveURL(/\/links\/?$/);
 });
 
+test('opens bound links with the browser modifier without leaving edit mode', async ({ page }) => {
+  await page.goto('/bound-content');
+  await expect(page.locator('html')).toHaveAttribute('data-astro-wysiwyg-enabled', '');
+  const link = page.getByRole('link', { name: 'Read the article' });
+  const popup = page.context().waitForEvent('page');
+  await link.click({ modifiers: ['ControlOrMeta'] });
+  const article = await popup;
+  await expect(article).toHaveURL(/\/article\/?$/);
+  await article.close();
+  await expect(page).toHaveURL(/\/bound-content\/?$/);
+  await link.click();
+  await expect(page.getByRole('dialog', { name: 'Edit bound content' })).toBeVisible();
+});
+
+test('follows a link from an active text editor without losing the draft', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('astro-wysiwyg-preferences', JSON.stringify({ enabled: true, autosave: false }));
+  });
+  await page.goto('/source-link');
+  const paragraph = page.getByText('Inline links such as', { exact: false });
+  await paragraph.click();
+  await expect(paragraph).toHaveAttribute('contenteditable', 'true');
+  await paragraph.press('End');
+  await paragraph.pressSequentially(' Unsaved draft');
+  const link = paragraph.getByRole('link', { name: 'this example' });
+  const popup = page.context().waitForEvent('page');
+  await link.click({ modifiers: ['ControlOrMeta'] });
+  const article = await popup;
+  await expect(article).toHaveURL(/\/article\/?$/);
+  expect(await article.evaluate(() => window.opener)).toBeNull();
+  await article.close();
+  await link.evaluate(element => element.setAttribute('download', 'guide.html'));
+  const download = page.waitForEvent('download');
+  await link.click({ modifiers: ['ControlOrMeta'] });
+  expect((await download).suggestedFilename()).toBe('guide.html');
+  await link.evaluate(element => element.setAttribute('href', 'data:text/plain,not-a-web-link'));
+  expect(await link.evaluate(element => {
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true });
+    let intercepted = false;
+    element.addEventListener('click', () => {
+      intercepted = event.defaultPrevented;
+      event.preventDefault();
+    }, { once: true });
+    element.dispatchEvent(event);
+    return intercepted;
+  })).toBe(false);
+  await expect(paragraph).toContainText('Unsaved draft');
+  await expect(paragraph).toHaveAttribute('contenteditable', 'true');
+});
+
 test('leaves opt-out navigation controls working while editing is enabled', async ({ page }) => {
   await page.goto('/interactive');
   await expect(page.locator('html')).toHaveAttribute('data-astro-wysiwyg-enabled', '');

@@ -33,6 +33,38 @@ test('updates preferences and placement through the Astro dev toolbar', async ({
   await expect(page.getByRole('dialog', { name: 'Edit frontmatter' })).toHaveCount(0);
 });
 
+test('keeps Page editor actions inside a scrollable panel on a short, narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 410 });
+  await page.goto('/bound-content');
+  await page.getByRole('button', { name: 'Page editor' }).click();
+  const panel = page.locator('astro-dev-toolbar-window').filter({ has: page.getByRole('heading', { name: 'Page editor' }) });
+  const metrics = () => panel.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    return {
+      top: bounds.top, left: bounds.left, right: bounds.right, bottom: bounds.bottom,
+      viewWidth: innerWidth, viewHeight: innerHeight, scrollTop: element.scrollTop,
+      overflowWidth: element.scrollWidth - element.clientWidth, pageScroll: window.scrollY,
+    };
+  });
+  const initial = await metrics();
+  expect(initial.top).toBeGreaterThanOrEqual(0);
+  expect(initial.left).toBeGreaterThanOrEqual(0);
+  expect(initial.right).toBeLessThanOrEqual(initial.viewWidth);
+  expect(initial.bottom).toBeLessThan(initial.viewHeight);
+  expect(initial.overflowWidth).toBe(0);
+  const create = panel.getByRole('button', { name: 'Create entry' });
+  await panel.getByRole('button', { name: 'Edit frontmatter' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(create).toBeFocused();
+  const scrolled = await metrics();
+  const button = await create.boundingBox();
+  expect(scrolled.scrollTop).toBeGreaterThan(initial.scrollTop);
+  expect(scrolled.pageScroll).toBe(initial.pageScroll);
+  expect(button!.y + button!.height).toBeLessThanOrEqual(scrolled.bottom);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog', { name: 'Create collection entry' })).toBeVisible();
+});
+
 test('shows package-owned edit controls only when editing is enabled', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('astro-wysiwyg-preferences', JSON.stringify({ enabled: false, highlights: false }));

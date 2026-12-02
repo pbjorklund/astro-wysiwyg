@@ -18,7 +18,7 @@ const rows: Array<{
   {
     key: 'enabled',
     name: 'Enable editing',
-    description: 'Click source-backed text to edit it on the page.',
+    description: 'Click source-backed text to edit. Ctrl-click a link (Command-click on Mac) to open it in a new tab.',
   },
   {
     key: 'autosave',
@@ -39,6 +39,13 @@ export default defineToolbarApp({
       __astro_dev_toolbar__?: { placement?: 'bottom-left' | 'bottom-center' | 'bottom-right' };
     };
     windowElement.placement = toolbarMetadata.__astro_dev_toolbar__?.placement ?? 'bottom-center';
+    // Leave room for Astro's toolbar below the fixed panel, and scroll its own contents.
+    Object.assign(windowElement.style, {
+      width: 'min(640px, calc(100vw - 32px))',
+      maxHeight: 'min(480px, calc(100dvh - 88px))',
+      overflowY: 'auto',
+      overscrollBehavior: 'contain',
+    });
     windowElement.innerHTML = `
       <style>
         :host { color-scheme: dark; }
@@ -50,7 +57,9 @@ export default defineToolbarApp({
         .setting-row + .setting-row { border-top: 1px solid #343841; }
         h2 { margin: 0 0 5px; color: #fff; font: 400 16px/1.3 system-ui, sans-serif; }
         p { margin: 0; max-width: 430px; color: #b9bec7; font: 14px/1.5 system-ui, sans-serif; }
-        .authoring-action { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 14px 0; border-top: 1px solid #343841; }
+        .authoring-action { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; padding: 14px 0; border-top: 1px solid #343841; }
+        .authoring-action > span { flex: 1 1 11rem; min-width: 0; }
+        .authoring-action > button { flex: none; max-width: 100%; }
         .authoring-action[hidden] { display: none; }
         button { min-height: 44px; padding: 7px 12px; color: #fff; background: #6d28d9; border: 1px solid #8b5cf6; border-radius: 6px; font: 600 14px/1.2 system-ui, sans-serif; cursor: pointer; }
         button:hover { background: #7c3aed; }
